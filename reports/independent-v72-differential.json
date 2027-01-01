@@ -1,0 +1,1470 @@
+{
+  "version": "prism-v72-independent (original harness retains old hardcoded label)",
+  "total": 40,
+  "passed": 40,
+  "failed": 0,
+  "native_elf64_exec_passed": 37,
+  "native_elf64_exec_total": 37,
+  "results": [
+    {
+      "case": "c89_ret_const",
+      "std": "-std=c89",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.007054
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002802
+      },
+      "ftlc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000472
+      },
+      "prism_cc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002068
+      },
+      "prism_native_exec_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000709
+      },
+      "prism_obj_sha256": "962985ec859c53a9434499f5e369b3b04d5e2aa8c94aed4123d80f39fa884cf1",
+      "prism_native_exec_sha256": "beaed48aef8c25571a24485967a1344f63cccb2439aae588c3bec7b81dd33e38",
+      "match": true
+    },
+    {
+      "case": "c89_arith_prec",
+      "std": "-std=c89",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.006337
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002521
+      },
+      "ftlc_run": {
+        "rc": 19,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001118
+      },
+      "prism_cc_run": {
+        "rc": 19,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002445
+      },
+      "prism_native_exec_run": {
+        "rc": 19,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000671
+      },
+      "prism_obj_sha256": "826626dd9a9d3061506a2deed978e73ac39e1edf9d815a736425bb7eab2b2c08",
+      "prism_native_exec_sha256": "f40ba6c5e58fe25703319aed58f0e0e9778d2b457d737e9af229324126c86aba",
+      "match": true
+    },
+    {
+      "case": "c89_enum_const",
+      "std": "-std=c89",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.013754
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005583
+      },
+      "ftlc_run": {
+        "rc": 41,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001395
+      },
+      "prism_cc_run": {
+        "rc": 41,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00257
+      },
+      "prism_native_exec_run": {
+        "rc": 41,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000461
+      },
+      "prism_obj_sha256": "1b66868f00ec319a92697196fc5ec84bc062ded3c6240d35d25c4cc6acef79e7",
+      "prism_native_exec_sha256": "b4e2a1a8650f7a71629d784f2e539b4aecd6477ed2df99f9f995508bccea29ad",
+      "match": true
+    },
+    {
+      "case": "c89_typedef_alias",
+      "std": "-std=c89",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.007066
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002506
+      },
+      "ftlc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000953
+      },
+      "prism_cc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001955
+      },
+      "prism_native_exec_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000753
+      },
+      "prism_obj_sha256": "6c6605a670413f4e7c3aef173e40b55fa3480c3e584ce2152e161ec2dcde3b8c",
+      "prism_native_exec_sha256": "442ea6c0d9bbabad2c85fbb706e5d2daa30c15c03a403a56893cdcae3c8cf6fa",
+      "match": true
+    },
+    {
+      "case": "c99_bitwise_shift",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003694
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002161
+      },
+      "ftlc_run": {
+        "rc": 69,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000738
+      },
+      "prism_cc_run": {
+        "rc": 69,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001506
+      },
+      "prism_native_exec_run": {
+        "rc": 69,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000917
+      },
+      "prism_obj_sha256": "98d6c8a3e6fd839ffd7cd84e9bdcd0ad3c0b53fb539ad8cf6a0741a3df3fcff0",
+      "prism_native_exec_sha256": "dd714cb18f264729f3b2177188557d69260122b7da545e95a7ecd7f49d21f888",
+      "match": true
+    },
+    {
+      "case": "c99_for_break_cont",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005085
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005605
+      },
+      "ftlc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001573
+      },
+      "prism_cc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001153
+      },
+      "prism_native_exec_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000962
+      },
+      "prism_obj_sha256": "4e5c287ac928eb51b1d2e3d9b2d2604c950f177eb4d1f4f8c982fb0b2951beb5",
+      "prism_native_exec_sha256": "e32cb24e54d8f1b67edead6db9bc37b1180781e2c39b2227c05051b4ed92b05b",
+      "match": true
+    },
+    {
+      "case": "c99_do_while_fact",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005065
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002776
+      },
+      "ftlc_run": {
+        "rc": 120,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001089
+      },
+      "prism_cc_run": {
+        "rc": 120,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003378
+      },
+      "prism_native_exec_run": {
+        "rc": 120,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003321
+      },
+      "prism_obj_sha256": "624a4670b0a809ccaaad79f1ed842880c8620877b26d94f68665cb6c147d5417",
+      "prism_native_exec_sha256": "ef00e61f4060ac014208d00f085e8122d60ef9293084912e42aef0083bd2cc19",
+      "match": true
+    },
+    {
+      "case": "c99_switch_case",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.020146
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003879
+      },
+      "ftlc_run": {
+        "rc": 66,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005368
+      },
+      "prism_cc_run": {
+        "rc": 66,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.007511
+      },
+      "prism_native_exec_run": {
+        "rc": 66,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002175
+      },
+      "prism_obj_sha256": "ec0189c6bb547e95e40f1eda55d43262f5dd9aa8031494e389a07dbf7b3be6ea",
+      "prism_native_exec_sha256": "539d8776243e5b92974af9479b0da00843a9df708ef604e4217475c781cbacfe",
+      "match": true
+    },
+    {
+      "case": "c99_ptr_read_write",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.008334
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003818
+      },
+      "ftlc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002096
+      },
+      "prism_cc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004749
+      },
+      "prism_native_exec_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001312
+      },
+      "prism_obj_sha256": "a2f4229b95e91d12ce5c29fb3f6345cfee603385fcb71e85c92cdaa28ac25165",
+      "prism_native_exec_sha256": "a6fbcce252ce2781b2fe963f96d83a9b404f6a7dbbecf59a3a5ff74fdee2ea0a",
+      "match": true
+    },
+    {
+      "case": "c99_local_array_rw",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.010835
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002535
+      },
+      "ftlc_run": {
+        "rc": 50,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001069
+      },
+      "prism_cc_run": {
+        "rc": 50,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001174
+      },
+      "prism_native_exec_run": {
+        "rc": 50,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001031
+      },
+      "prism_obj_sha256": "cee77d76c915d846be7b4d8778f1e6294e8a622d852ce526ce2f1f4ccc0243c0",
+      "prism_native_exec_sha256": "6a208d5157a9f9b0a30d1e01969154fab9e3939bd22bb812c20a0c76796dd142",
+      "match": true
+    },
+    {
+      "case": "c99_six_arg_sysv",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00552
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00219
+      },
+      "ftlc_run": {
+        "rc": 91,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000449
+      },
+      "prism_cc_run": {
+        "rc": 91,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00242
+      },
+      "prism_native_exec_run": {
+        "rc": 91,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000751
+      },
+      "prism_obj_sha256": "8d7f76a7223e29ffe9903cc058d172248660bc394ed215545d8c1e3118e949e8",
+      "prism_native_exec_sha256": "51357e832696ffaf37f7522b50a9830c3b4a1caeff5e1bd37b5c1db57f4e8dc4",
+      "match": true
+    },
+    {
+      "case": "c99_sse2_double",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005793
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004004
+      },
+      "ftlc_run": {
+        "rc": 28,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001169
+      },
+      "prism_cc_run": {
+        "rc": 28,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002099
+      },
+      "prism_native_exec_run": {
+        "rc": 28,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000907
+      },
+      "prism_obj_sha256": "c5ee8ac71801534d193a7325b907a2e56025fb60fc1c183d8ecf37ce37df442e",
+      "prism_native_exec_sha256": "818dff09daab8cfa20e9df5afe3f2aef78d3c8488c9046608a4e1004ff7df0b8",
+      "match": true
+    },
+    {
+      "case": "c99_sse2_div_cast",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.022652
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002377
+      },
+      "ftlc_run": {
+        "rc": 30,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000601
+      },
+      "prism_cc_run": {
+        "rc": 30,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.006177
+      },
+      "prism_native_exec_run": {
+        "rc": 30,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000739
+      },
+      "prism_obj_sha256": "a465f19fb7be31e97ed6f6862e4aa5283c80a3af492d95e2566639d61beebe65",
+      "prism_native_exec_sha256": "dfc91593fd768f58b7f0e7dc5cb39f135c83ee50a88ccb02053a1a62f6c3dbe2",
+      "match": true
+    },
+    {
+      "case": "c11_macro_pp",
+      "std": "-std=c11",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.006641
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002242
+      },
+      "ftlc_run": {
+        "rc": 21,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001274
+      },
+      "prism_cc_run": {
+        "rc": 21,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.007519
+      },
+      "prism_native_exec_run": {
+        "rc": 21,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001879
+      },
+      "prism_obj_sha256": "b2b87637e961fe81f25c87f199a9d545d65030e6d83d83bf4d67cc5c5a01abf3",
+      "prism_native_exec_sha256": "2b0b647a79bcee65defe3af255174d0fbee5d52d15cf08ec0545cd9225349761",
+      "match": true
+    },
+    {
+      "case": "c11_recursive_fib",
+      "std": "-std=c11",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.007202
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003155
+      },
+      "ftlc_run": {
+        "rc": 55,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001675
+      },
+      "prism_cc_run": {
+        "rc": 55,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001825
+      },
+      "prism_native_exec_run": {
+        "rc": 55,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001065
+      },
+      "prism_obj_sha256": "2dcd5f8aa6ddf3c54decbd588f5cf3b4774eedfb0bbb062e9096f80abb27899a",
+      "prism_native_exec_sha256": "2c8ee63eca342b272eb78b4ba40428faa02d9b6524f28d4d746cb2b1e278f1bb",
+      "match": true
+    },
+    {
+      "case": "c23_struct_sizeof",
+      "std": "-std=c23",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.018372
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005054
+      },
+      "ftlc_run": {
+        "rc": 24,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003666
+      },
+      "prism_cc_run": {
+        "rc": 24,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001659
+      },
+      "prism_native_exec_run": {
+        "rc": 24,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000845
+      },
+      "prism_obj_sha256": "246542f5e592071c0f6f226747312ba492b5d143e188d54dcb9b6a1c6df1d77b",
+      "prism_native_exec_sha256": "2b9256563ad5905fcefd635d56824cfe0e59106da6e0d20ae1a98aadf881ece8",
+      "match": true
+    },
+    {
+      "case": "c23_bool_nullptr",
+      "std": "-std=c23",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005348
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003803
+      },
+      "ftlc_run": {
+        "rc": 77,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000563
+      },
+      "prism_cc_run": {
+        "rc": 77,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002216
+      },
+      "prism_native_exec_run": {
+        "rc": 77,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000525
+      },
+      "prism_obj_sha256": "1aafdff56329000bee923b074257104dfa18250e6806017be94d5a39b3e3cd44",
+      "prism_native_exec_sha256": "043b4262c8f4ea2fa15d37c2cab9d3c66f219ccbdcfcfd61fc8529e4bcd21629",
+      "match": true
+    },
+    {
+      "case": "cpp98_namespace_call",
+      "std": "-std=c++98",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00517
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001713
+      },
+      "ftlc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000656
+      },
+      "prism_cc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001897
+      },
+      "prism_native_exec_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001517
+      },
+      "prism_obj_sha256": "ae760e63961f55d29c97a2196ff1e3f606ee3fdf0108ad46b7fb3ac1fc01a823",
+      "prism_native_exec_sha256": "b0af1f152ae0a1f70ea1bb9511ba7c2cf993b227700ad04fe245f15713773a14",
+      "match": true
+    },
+    {
+      "case": "cpp11_using_extern_c",
+      "std": "-std=c++11",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.008924
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002175
+      },
+      "ftlc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001257
+      },
+      "prism_cc_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003898
+      },
+      "prism_native_exec_run": {
+        "rc": 42,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000531
+      },
+      "prism_obj_sha256": "f9ff2d880acd84ae26ce4e7898f8ba6238182b9c9fe523e43980494475631c16",
+      "prism_native_exec_sha256": "53185a2654e509e45f55be89b37b65d856d9af1fece4d1e1e26de152ff62b7db",
+      "match": true
+    },
+    {
+      "case": "cpp17_enum_class",
+      "std": "-std=c++17",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.007329
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001668
+      },
+      "ftlc_run": {
+        "rc": 20,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000635
+      },
+      "prism_cc_run": {
+        "rc": 20,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001829
+      },
+      "prism_native_exec_run": {
+        "rc": 20,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003073
+      },
+      "prism_obj_sha256": "98a9ff0223e3e68234d627ad029ed3909d4a91391a4f74e083c682a100738ab1",
+      "prism_native_exec_sha256": "b858cb31a8f350f6e1e7d33e779bfd52fbda2d26c0cabe97c0119c7b34afd26d",
+      "match": true
+    },
+    {
+      "case": "cpp23_ternary_nested",
+      "std": "-std=c++23",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.009361
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003177
+      },
+      "ftlc_run": {
+        "rc": 45,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00123
+      },
+      "prism_cc_run": {
+        "rc": 45,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.011511
+      },
+      "prism_native_exec_run": {
+        "rc": 45,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.013104
+      },
+      "prism_obj_sha256": "23a5637b74b205afbcd5916c53ee60a6813c4cd8211469e04b4d6e096982126f",
+      "prism_native_exec_sha256": "0a05ebb77d2c196682acdda549946493f62e6a81e06c9f6fdc74b730f9017272",
+      "match": true
+    },
+    {
+      "case": "malformed_unclosed_comment",
+      "std": "-std=c99",
+      "expect_ok": false,
+      "ftlc_compile": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "<fixture-dir>/malformed_unclosed_comment.c:1:1: error: unterminated comment\n  1 \u2502 /* unterminated\n    \u2502 ^\n\n1 error\n",
+        "elapsed_s": 0.007007
+      },
+      "prism_obj_compile": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "prism-v72: error: unterminated block comment\n",
+        "elapsed_s": 0.004007
+      },
+      "match": true
+    },
+    {
+      "case": "malformed_unclosed_if",
+      "std": "-std=c99",
+      "expect_ok": false,
+      "ftlc_compile": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "<fixture-dir>/malformed_unclosed_if.c:1:2: error: unterminated conditional directive (no matching #endif)\n  1 \u2502 #ifdef FOO\n    \u2502  ^^^^^\n\n1 error\n",
+        "elapsed_s": 0.003161
+      },
+      "prism_obj_compile": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "prism-v72: error: unterminated #if/#ifdef directive\n",
+        "elapsed_s": 0.006093
+      },
+      "match": true
+    },
+    {
+      "case": "malformed_break_outside",
+      "std": "-std=c99",
+      "expect_ok": false,
+      "ftlc_compile": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "<fixture-dir>/malformed_break_outside.c:1:17: error: break statement not within loop or switch\n  1 \u2502 int main(void){ break; return 0; }\n    \u2502                 ^^^^^\n\n1 error\n",
+        "elapsed_s": 0.01401
+      },
+      "prism_obj_compile": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "prism-v72: error: break outside loop or switch\n",
+        "elapsed_s": 0.004882
+      },
+      "match": true
+    },
+    {
+      "case": "rand_000",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.014042
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003075
+      },
+      "ftlc_run": {
+        "rc": 25,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005288
+      },
+      "prism_cc_run": {
+        "rc": 25,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003302
+      },
+      "prism_native_exec_run": {
+        "rc": 25,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001725
+      },
+      "prism_obj_sha256": "8560e81fc7985b9bb8aaad79f8dbbe124ebeec7405b2ae5c166394b733f26f80",
+      "prism_native_exec_sha256": "fd218d5af2774720a81741ce1a0183da41b3506a380cf3b3649cfcf53f8da7a8",
+      "match": true
+    },
+    {
+      "case": "rand_001",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004002
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.028045
+      },
+      "ftlc_run": {
+        "rc": 30,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.008267
+      },
+      "prism_cc_run": {
+        "rc": 30,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005277
+      },
+      "prism_native_exec_run": {
+        "rc": 30,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00382
+      },
+      "prism_obj_sha256": "a78846e682a3bfaffaa211c359cdc083c99a9dd8931283d62721da6a12c01c02",
+      "prism_native_exec_sha256": "f90b6e1299542b78aa4a832e0f72e548bc31a89dcf51b5cecc0847a8eac8686d",
+      "match": true
+    },
+    {
+      "case": "rand_002",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.009459
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00322
+      },
+      "ftlc_run": {
+        "rc": 4,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001401
+      },
+      "prism_cc_run": {
+        "rc": 4,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001446
+      },
+      "prism_native_exec_run": {
+        "rc": 4,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001573
+      },
+      "prism_obj_sha256": "93cbfda1d6f95159efb2838aebb81235ffedeb3587bf26fa345a14d8789549a0",
+      "prism_native_exec_sha256": "a5e192ccce450cb854168e9c2c15d72b0cdeea185a9b94696866ee495b8c8763",
+      "match": true
+    },
+    {
+      "case": "rand_003",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.012757
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005977
+      },
+      "ftlc_run": {
+        "rc": 13,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002205
+      },
+      "prism_cc_run": {
+        "rc": 13,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001879
+      },
+      "prism_native_exec_run": {
+        "rc": 13,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000778
+      },
+      "prism_obj_sha256": "262d854a403f646fcd5aefe82605c43d6dbb7f803fcc33e6cfc5f7d23f5f45a9",
+      "prism_native_exec_sha256": "4e612e22a0bd3905363b9530b9aa000ee51fd38142685996f03dd3318a35ecd7",
+      "match": true
+    },
+    {
+      "case": "rand_004",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.010373
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00218
+      },
+      "ftlc_run": {
+        "rc": 28,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003618
+      },
+      "prism_cc_run": {
+        "rc": 28,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004249
+      },
+      "prism_native_exec_run": {
+        "rc": 28,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003827
+      },
+      "prism_obj_sha256": "85fe484137e2fea142fd4c8582bcfed7fb113682deae36732401b0035108cd0e",
+      "prism_native_exec_sha256": "1ab19043ddbbb30b9b67e140aa819e9074a7101b16b4e797035f0f61245c290e",
+      "match": true
+    },
+    {
+      "case": "rand_005",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.011963
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002597
+      },
+      "ftlc_run": {
+        "rc": 33,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001482
+      },
+      "prism_cc_run": {
+        "rc": 33,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001774
+      },
+      "prism_native_exec_run": {
+        "rc": 33,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001838
+      },
+      "prism_obj_sha256": "b493b6f4751e704739793d6c421a8b60d8a9f3ea4d4f01d3413f36f20377ad51",
+      "prism_native_exec_sha256": "5f2932608de16385f852b30568c788e3f7480500de2a80264398b13375cc5526",
+      "match": true
+    },
+    {
+      "case": "rand_006",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.013724
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.009473
+      },
+      "ftlc_run": {
+        "rc": 100,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.012178
+      },
+      "prism_cc_run": {
+        "rc": 100,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001792
+      },
+      "prism_native_exec_run": {
+        "rc": 100,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000552
+      },
+      "prism_obj_sha256": "e8088523f882fe8cc1f57fb3f02269f723a37276326c031e7a2c74de24dae7b4",
+      "prism_native_exec_sha256": "8acd7f164a93bf41d1f779298f8f816fe1776e71a024586784c5712b92cd5046",
+      "match": true
+    },
+    {
+      "case": "rand_007",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004324
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002676
+      },
+      "ftlc_run": {
+        "rc": 11,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00093
+      },
+      "prism_cc_run": {
+        "rc": 11,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001171
+      },
+      "prism_native_exec_run": {
+        "rc": 11,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00069
+      },
+      "prism_obj_sha256": "5855f50d6d0275643029b3aef899a4fe4bf309fbd243c161eff955f77dc05108",
+      "prism_native_exec_sha256": "2f399a08c4ed6730ec82d8e34397412af6a3193d2f821add1a5a144d49b45b5f",
+      "match": true
+    },
+    {
+      "case": "rand_008",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004517
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001837
+      },
+      "ftlc_run": {
+        "rc": 50,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000405
+      },
+      "prism_cc_run": {
+        "rc": 50,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001217
+      },
+      "prism_native_exec_run": {
+        "rc": 50,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000751
+      },
+      "prism_obj_sha256": "4ca64dfebe6496d1765f1608f6968f80dc3c7eb257e95b502179fe61560e3518",
+      "prism_native_exec_sha256": "2d55c9bda3b9fcaae033baafb1d5f024db3d16f0d9ecd80afecb6f74d559ad8e",
+      "match": true
+    },
+    {
+      "case": "rand_009",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005016
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002543
+      },
+      "ftlc_run": {
+        "rc": 80,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000853
+      },
+      "prism_cc_run": {
+        "rc": 80,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001617
+      },
+      "prism_native_exec_run": {
+        "rc": 80,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000472
+      },
+      "prism_obj_sha256": "f90cb1fac68426ec836b247de46b114d2dfe82be1274cc386bb8f443b1ad60d5",
+      "prism_native_exec_sha256": "74bb988425cc6b8ea13c67e1717ab73cd20f0cd50f911c278b489f8deb1aed56",
+      "match": true
+    },
+    {
+      "case": "rand_010",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.008933
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002774
+      },
+      "ftlc_run": {
+        "rc": 3,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001469
+      },
+      "prism_cc_run": {
+        "rc": 3,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001581
+      },
+      "prism_native_exec_run": {
+        "rc": 3,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000551
+      },
+      "prism_obj_sha256": "77fb692f92f47b3e19fc97706031f69fbf0b427c42256fe2a8f93b51a06970f0",
+      "prism_native_exec_sha256": "764aeabe548b758e4359149c9a5cab05fcfb120439d3d2c9406bdf361ad31f67",
+      "match": true
+    },
+    {
+      "case": "rand_011",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004453
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002984
+      },
+      "ftlc_run": {
+        "rc": 104,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001469
+      },
+      "prism_cc_run": {
+        "rc": 104,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002046
+      },
+      "prism_native_exec_run": {
+        "rc": 104,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000922
+      },
+      "prism_obj_sha256": "c22be557c3dbc0c149eb23bb6d69f48bbfe1f1e034d700b002f626f21c09a1fb",
+      "prism_native_exec_sha256": "798afd28961ef7a863d2e440bbdc35504a6e8fb4bd35e9c97b2f9c7981ec88fe",
+      "match": true
+    },
+    {
+      "case": "rand_012",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.004679
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002142
+      },
+      "ftlc_run": {
+        "rc": 16,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000622
+      },
+      "prism_cc_run": {
+        "rc": 16,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002246
+      },
+      "prism_native_exec_run": {
+        "rc": 16,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001043
+      },
+      "prism_obj_sha256": "013615d9fd6b63ad0492026d34850b0badbc5c066afe49acc0b321ddb7bf2af0",
+      "prism_native_exec_sha256": "f8bdc611a69e813ded8c6eadeed7a7278db388c18448089e11e9f0e3888ff6d2",
+      "match": true
+    },
+    {
+      "case": "rand_013",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.006492
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002593
+      },
+      "ftlc_run": {
+        "rc": 94,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00091
+      },
+      "prism_cc_run": {
+        "rc": 94,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003074
+      },
+      "prism_native_exec_run": {
+        "rc": 94,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00077
+      },
+      "prism_obj_sha256": "54e4c49c9202daeae1fa567fd2c11acbb40dd7233897eacb24716ce93b511805",
+      "prism_native_exec_sha256": "ee6f22df822667d4ef5104fbd49a59dbdde3a37b5d43617b9e29890ef33083ad",
+      "match": true
+    },
+    {
+      "case": "rand_014",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.005752
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003999
+      },
+      "ftlc_run": {
+        "rc": 93,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002091
+      },
+      "prism_cc_run": {
+        "rc": 93,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.003032
+      },
+      "prism_native_exec_run": {
+        "rc": 93,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.001967
+      },
+      "prism_obj_sha256": "d754dd991558fba8b3bce4c165dca24d744274ea488d6b8d87208ebffecbe23a",
+      "prism_native_exec_sha256": "3132187be1d5b89e78ce79255dfa5706b73198317aff5ec49b0aae497f7ef1be",
+      "match": true
+    },
+    {
+      "case": "rand_015",
+      "std": "-std=c99",
+      "expect_ok": true,
+      "ftlc_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.006668
+      },
+      "prism_obj_compile": {
+        "rc": 0,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.002194
+      },
+      "ftlc_run": {
+        "rc": 34,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000988
+      },
+      "prism_cc_run": {
+        "rc": 34,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.00286
+      },
+      "prism_native_exec_run": {
+        "rc": 34,
+        "stdout": "",
+        "stderr": "",
+        "elapsed_s": 0.000963
+      },
+      "prism_obj_sha256": "1bd26afa8752a4ae0d167eeb9bff7d6d2646bd739ba66b81817803bda17c8933",
+      "prism_native_exec_sha256": "43f49c574bd6f475ad0c64307bf5c638c6c324ea9a40216c0503b893490290cf",
+      "match": true
+    }
+  ]
+}

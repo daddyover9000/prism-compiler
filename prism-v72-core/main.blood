@@ -1,0 +1,176 @@
+// Prism v72 — Multi-Target x86_64 (Linux ELF64, macOS Mach-O, Windows PE32+/COFF) Compiler
+// Supports C89/C99/C11/C23 and C++98/11/17/23; native ELF64 ET_REL (.o) and standalone ET_EXEC linker.
+namespace prismv72
+
+priv fn write_file_new(path: str, data: [u8]) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateTrunc)?
+    try { std.sys.Fs.write_all(fd, data)? }
+    catch { std.sys.IoError { kind, path } => { std.sys.close_quiet(fd); fail std.sys.IoError { kind: kind, path: path } } }
+    std.sys.Fs.close(fd)?
+}
+
+priv fn write_err_str(s: str) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    std.sys.Stdio.write_err_bytes(b.view_of())?
+}
+
+priv fn write_out_str(s: str) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            let opt_level: u8 = 0
+            let emit_pp: bool = false
+            let emit_ir: bool = false
+            let compile_only: bool = false
+            let force_cxx: bool = false
+            let input_path: str = ""
+            let output_path: str = "a.out"
+            let target_os: u8 = 0 // 0=linux-x64, 1=macos-x64, 2=windows-x64
+            let include_dirs: Vec<str> = Vec.new()
+            let defines: Vec<str> = Vec.new()
+
+            let i: u64 = 0
+            while i < args.len() {
+                let a = args[i]
+                if a == "--version" {
+                    write_out_str("prism-v72 (x86_64 linux-elf64 / macos-macho / windows-pe64 native Blood emitters)\n")?
+                    return 0
+                }
+                else if a == "--target=x86_64-linux-elf" || a == "--target=linux-x64" || a == "--target=x86_64-unknown-linux-gnu" { target_os = 0 }
+                else if a == "--target=x86_64-apple-darwin" || a == "--target=macos-x64" || a == "--target=darwin-x64" { target_os = 1 }
+                else if a == "--target=x86_64-pc-windows-msvc" || a == "--target=windows-x64" || a == "--target=win64" { target_os = 2 }
+                else if a == "-c" { compile_only = true }
+                else if a == "-E" { emit_pp = true }
+                else if a == "--emit-ir" { emit_ir = true }
+                else if a == "-O0" { opt_level = 0 }
+                else if a == "-O1" || a == "-O2" || a == "-O3" { opt_level = 1 }
+                else if a.starts_with("-std=c++") || a.starts_with("-std=gnu++") { force_cxx = true }
+                else if a.starts_with("-std=") { }
+                else if a == "-o" && i + 1 < args.len() { i += 1; output_path = args[i].clone() }
+                else if a == "-I" && i + 1 < args.len() { i += 1; include_dirs.push(args[i].clone()) }
+                else if a == "-D" && i + 1 < args.len() { i += 1; defines.push(args[i].clone()) }
+                else if input_path == "" { input_path = a.clone() }
+                i += 1
+            }
+
+            if input_path == "" {
+                write_err_str("usage: prism-v72 [--version] [-c|-E|--emit-ir] [-std=c89|c99|c11|c23|c++98|c++11|c++17|c++23] [-O0|-O1] [-I dir] [-D NAME] <input.c|cpp> -o <out|out.o>\n")?
+                return 2
+            }
+
+            let src_bytes = std.sys.Fs.read_regular_bounded(input_path, 67108864)?
+            let is_cxx = force_cxx || input_path.ends_with(".cpp") || input_path.ends_with(".cc") || input_path.ends_with(".cxx")
+            let sink = diag_sink_new()
+            let needs_pp = emit_pp || defines.len() > 0
+            if !needs_pp {
+                let sv = src_bytes.view_of()
+                let slen = sv.len()
+                let si: u64 = 0
+                while si < slen {
+                    let ch = sv[si]
+                    if ch == 35 || (ch == 95 && si + 1 < slen && sv[si + 1] == 95) { needs_pp = true; break }
+                    si += 1
+                }
+            }
+            let tok_vec: Vec<Token> = Vec.new()
+            let tok_pool = std.bytes.Bytes.new()
+            let use_src_pool = false
+            if needs_pp {
+                let pp = pp_state_new(is_cxx, include_dirs)
+                for d in defines { pp_define_cli(mut pp, d, "1", mut sink) }
+                let pp_out = preprocess_unit(mut pp, src_bytes.view_of(), 0, mut sink)
+                if !pp_out.ok || sink.error_count > 0 {
+                    for d in sink.items {
+                        write_err_str("prism-v72: error: ")?
+                        write_err_str(d.msg)?
+                        write_err_str("\n")?
+                    }
+                    return 1
+                }
+                tok_vec = pp_out.tokens
+                tok_pool = pp_out.pool
+            } else {
+                let lr = lex_source(src_bytes.view_of(), 0, is_cxx, mut sink)
+                tok_vec = lr.tokens
+                if lr.buf.view_of().len() > 0 { tok_pool = lr.buf } else { use_src_pool = true }
+                if sink.error_count > 0 {
+                    for d in sink.items {
+                        write_err_str("prism-v72: error: ")?
+                        write_err_str(d.msg)?
+                        write_err_str("\n")?
+                    }
+                    return 1
+                }
+            }
+
+            if emit_pp {
+                let txt = std.bytes.Bytes.new()
+                let pool = tok_pool.view_of()
+                for t in tok_vec {
+                    if t.kind == TK_EOF { break }
+                    if t.line_start { txt.push_byte(10) } else if t.has_space { txt.push_byte(32) }
+                    txt.push_bytes(pool[t.text_off..(t.text_off + t.text_len)])
+                }
+                txt.push_byte(10)
+                write_file_new(output_path, txt.view_of())?
+                return 0
+            }
+
+            let ir_mod = if use_src_pool {
+                parse_translation_unit(move src_bytes, move tok_vec, mut sink)
+            } else {
+                parse_translation_unit(move tok_pool, move tok_vec, mut sink)
+            }
+            if sink.error_count > 0 {
+                for d in sink.items {
+                    write_err_str("prism-v72: error: ")?
+                    write_err_str(d.msg)?
+                    write_err_str("\n")?
+                }
+                return 1
+            }
+
+            let is_obj_out = compile_only || output_path.ends_with(".o") || output_path.ends_with(".obj")
+            if !is_obj_out && !emit_ir {
+                ir_gc_unreachable_funcs(mut ir_mod)
+            }
+            ir_optimize(mut ir_mod, opt_level)
+
+            if emit_ir {
+                let dump = ir_dump_text(ir_mod)
+                write_file_new(output_path, dump.view_of())?
+                return 0
+            }
+
+            if is_obj_out {
+                let obj = if target_os == 1 {
+                    codegen_macos_macho_obj(ir_mod)
+                } else if target_os == 2 {
+                    codegen_windows_coff_obj(ir_mod)
+                } else {
+                    codegen_linux_elf64(ir_mod)
+                }
+                write_file_new(output_path, obj.view_of())?
+            } else {
+                let exe = if target_os == 1 {
+                    codegen_macos_macho_exec(ir_mod)
+                } else if target_os == 2 {
+                    codegen_windows_pe64_exec(ir_mod)
+                } else {
+                    codegen_linux_elf64_exec(ir_mod)
+                }
+                write_file_new(output_path, exe.view_of())?
+            }
+            0
+        } catch {
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

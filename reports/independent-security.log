@@ -1,0 +1,7 @@
+[PASS] float_exp_dos: rc=0 (exp 0), 2.57 ms
+[PASS] pp_min_div_neg1: rc=0 (exp 0), 2.43 ms
+[PASS] ir_min_div_neg1: rc=0 (exp 0), 1.78 ms
+[PASS] include_traversal: rc=1 (exp 1), 1.25 ms
+[PASS] huge_local_array_oom: rc=1 (exp 1), 2.06 ms
+[PASS] deep_nesting_dos: rc=1 (exp 1), 2.55 ms
+Security audit: 6/6 passed

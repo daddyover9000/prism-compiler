@@ -1,0 +1,50 @@
+{
+  "passed": 4,
+  "total": 4,
+  "results": [
+    {
+      "case": "sum6_abi",
+      "linux_native_rc": 21,
+      "expected_rc": 21,
+      "macos_obj_bytes": 520,
+      "macos_exec_bytes": 8192,
+      "macos_entry_off": "0x107c",
+      "windows_obj_bytes": 386,
+      "windows_pe64_bytes": 1536,
+      "win64_abi_clean": true
+    },
+    {
+      "case": "fib34_tre",
+      "linux_native_rc": 231,
+      "expected_rc": 231,
+      "macos_obj_bytes": 540,
+      "macos_exec_bytes": 8192,
+      "macos_entry_off": "0x10e6",
+      "windows_obj_bytes": 408,
+      "windows_pe64_bytes": 1536,
+      "win64_abi_clean": true
+    },
+    {
+      "case": "sse2_loop",
+      "linux_native_rc": 136,
+      "expected_rc": 136,
+      "macos_obj_bytes": 328,
+      "macos_exec_bytes": 8192,
+      "macos_entry_off": "0x1000",
+      "windows_obj_bytes": 234,
+      "windows_pe64_bytes": 1536,
+      "win64_abi_clean": true
+    },
+    {
+      "case": "cpp_namespace",
+      "linux_native_rc": 42,
+      "expected_rc": 42,
+      "macos_obj_bytes": 364,
+      "macos_exec_bytes": 8192,
+      "macos_entry_off": "0x102c",
+      "windows_obj_bytes": 229,
+      "windows_pe64_bytes": 1536,
+      "win64_abi_clean": true
+    }
+  ]
+}

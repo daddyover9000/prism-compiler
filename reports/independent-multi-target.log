@@ -1,0 +1,5 @@
+[PASS] sum6_abi: linux_rc=21, mac_o=520B, mac_exec=8192B, win_obj=386B, win_exe=1536B (Win64 ABI clean)
+[PASS] fib34_tre: linux_rc=231, mac_o=540B, mac_exec=8192B, win_obj=408B, win_exe=1536B (Win64 ABI clean)
+[PASS] sse2_loop: linux_rc=136, mac_o=328B, mac_exec=8192B, win_obj=234B, win_exe=1536B (Win64 ABI clean)
+[PASS] cpp_namespace: linux_rc=42, mac_o=364B, mac_exec=8192B, win_obj=229B, win_exe=1536B (Win64 ABI clean)
+Multi-target audit: 4/4 passed

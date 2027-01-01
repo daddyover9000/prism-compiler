@@ -1,0 +1,5 @@
+Package {
+    name: "prismv72core",
+    version: "0.65.0",
+    entry: "prismv72.main"
+}

@@ -1,0 +1,2021 @@
+// Prism v71 — Linux x86_64 Optimizing Register-Allocating Code Generator & Native ELF64 Linker
+// System V AMD64 ABI (x86_64 Linux ELF64 ET_REL + standalone ET_EXEC).
+// v68 Additions over v67:
+//   - Loop-Invariant Float Constant Hoisting (LICM) into free xmm8..xmm15 in leaf functions
+//   - Zero-copy IR_LOAD_LOCAL aliasing when a promoted local is not mutated before last use
+//   - Immediate add/sub/imul/and/or/xor/shl/shr/cmp folding (imm8/imm32) + folded-const suppression
+//   - Fallthrough branch elimination (omits jmp to next sequential basic block)
+namespace prismv72
+
+@derive(Copy)
+struct Patch32 {
+    at: u64,
+    target_bb: u32
+}
+
+struct RelocRec {
+    at: u64,
+    sym_name: str,
+    is_call: bool
+}
+
+struct FuncSym {
+    name: str,
+    offset: u64,
+    size: u64
+}
+
+@derive(Copy)
+struct HoistedF64 {
+    bits: u64,
+    xmm_code: i32 // 20..27 -> xmm8..xmm15
+}
+
+struct RegAlloc {
+    local_reg: Vec<i32>,       // -1 = stack spill, 0..4 = rbx/r12..r15, 20..27 = xmm8..xmm15
+    local_spill: Vec<i32>,     // rbp disp if local_reg == -1
+    vreg_reg: Vec<i32>,        // -1 = stack spill, 0..10 = GPR, 20..33 = XMM
+    vreg_spill: Vec<i32>,      // rbp disp if vreg_reg == -1
+    vreg_last_pos: Vec<u32>,   // last linear instruction index using vreg
+    vreg_is_imm: Vec<bool>,    // true if vreg is IR_CONST_INT fitting in i32
+    vreg_imm_val: Vec<i64>,    // signed immediate value
+    vreg_skip_emit: Vec<bool>, // true if vreg is zero-copy aliased, hoisted f64, or fully folded imm
+    hoisted_f64: Vec<HoistedF64>,
+    used_callee: Vec<bool>,    // len 5: rbx, r12, r13, r14, r15
+    n_saved: u32,
+    frame_sz: u32,
+    has_call: bool
+}
+
+priv fn wr16(mut o: std.bytes.Bytes, v: u16) {
+    o.push_byte((v & 255).to_u8())
+    o.push_byte(((v >> 8) & 255).to_u8())
+}
+
+priv fn wr32(mut o: std.bytes.Bytes, v: u32) {
+    for j in 0..4 { o.push_byte(((v >> (j * 8).to_u32()) & 255).to_u8()) }
+}
+
+priv fn wr64(mut o: std.bytes.Bytes, v: u64) {
+    for j in 0..8 { o.push_byte(((v >> (j * 8).to_u32()) & 255).to_u8()) }
+}
+
+priv fn pad_align(mut o: std.bytes.Bytes, align: u64) {
+    while o.view_of().len() % align != 0 { o.push_byte(0) }
+}
+
+// Hardware GPR encoding: 0=rbx, 1=r12, 2=r13, 3=r14, 4=r15, 5=r10, 6=r11, 7=r8, 8=r9, 9=rsi, 10=rdi
+priv fn gpr_ext(r: i32) -> u8 {
+    match r { 0 => 0, 9 => 0, 10 => 0, _ => 1 }
+}
+
+priv fn gpr_low(r: i32) -> u8 {
+    match r {
+        0 => 3,  1 => 4,  2 => 5,  3 => 6,  4 => 7,
+        5 => 2,  6 => 3,  7 => 0,  8 => 1,  9 => 6,  10 => 7,
+        _ => 0
+    }
+}
+
+// Hardware XMM encoding: 20..27 -> xmm8..xmm15, 28..33 -> xmm2..xmm7
+priv fn xmm_hw(r: i32) -> u8 {
+    if r >= 20 && r <= 27 { (r - 20 + 8).to_u8() }
+    else if r >= 28 && r <= 33 { (r - 28 + 2).to_u8() }
+    else { 0 }
+}
+
+priv fn fits_i8(v: i64) -> bool { v >= -128 && v <= 127 }
+priv fn fits_i32(v: i64) -> bool { v >= -2147483648 && v <= 2147483647 }
+
+priv fn emit_push_gpr(mut c: std.bytes.Bytes, r: i32) {
+    if gpr_ext(r) != 0 { c.push_byte(0x41) }
+    c.push_byte(0x50u8 | gpr_low(r))
+}
+
+priv fn emit_pop_gpr(mut c: std.bytes.Bytes, r: i32) {
+    if gpr_ext(r) != 0 { c.push_byte(0x41) }
+    c.push_byte(0x58u8 | gpr_low(r))
+}
+
+priv fn emit_mov_rr_raw(mut c: std.bytes.Bytes, dst_ext: u8, dst_low: u8, src_ext: u8, src_low: u8) {
+    if dst_ext == src_ext && dst_low == src_low { return }
+    let rex: u8 = 0x48u8 | (src_ext << 2) | dst_ext
+    let modrm: u8 = 0xc0u8 | (src_low << 3) | dst_low
+    c.push_bytes([rex, 0x89, modrm])
+}
+
+// Direct GPR-to-RAX ALU op: op rax, r_src
+priv fn emit_alu_rax_gpr(mut c: std.bytes.Bytes, opcode: u8, src: i32) {
+    c.push_bytes([0x48u8 | gpr_ext(src), opcode, 0xc0u8 | gpr_low(src)])
+}
+
+// Direct immediate ALU op on RAX: subop 0=add, 4=and, 1=or, 5=sub, 6=xor, 7=cmp
+priv fn emit_alu_rax_imm(mut c: std.bytes.Bytes, subop: u8, imm: i64) {
+    if fits_i8(imm) {
+        c.push_bytes([0x48u8, 0x83, 0xc0u8 | (subop << 3), (imm & 255).to_u8()])
+    } else {
+        let op32: u8 = match subop {
+            0 => 0x05, 1 => 0x0d, 4 => 0x25, 5 => 0x2d, 6 => 0x35, _ => 0x3d
+        }
+        c.push_bytes([0x48u8, op32])
+        wr32(mut c, imm.to_u32())
+    }
+}
+
+priv fn emit_imul_rax_gpr(mut c: std.bytes.Bytes, src: i32) {
+    c.push_bytes([0x48u8 | gpr_ext(src), 0x0f, 0xaf, 0xc0u8 | gpr_low(src)])
+}
+
+priv fn emit_imul_rax_imm(mut c: std.bytes.Bytes, imm: i64) {
+    if fits_i8(imm) {
+        c.push_bytes([0x48u8, 0x6b, 0xc0, (imm & 255).to_u8()])
+    } else {
+        c.push_bytes([0x48u8, 0x69, 0xc0])
+        wr32(mut c, imm.to_u32())
+    }
+}
+
+priv fn emit_sse_xmm0_xmm(mut c: std.bytes.Bytes, opb: u8, src_x: u8) {
+    let se = src_x >> 3
+    let sl = src_x & 7
+    c.push_byte(0xf2)
+    if se != 0 { c.push_byte(0x40u8 | se) }
+    c.push_bytes([0x0fu8, opb, 0xc0u8 | sl])
+}
+
+priv fn emit_ucomisd_xmm0_xmm(mut c: std.bytes.Bytes, src_x: u8) {
+    let se = src_x >> 3
+    let sl = src_x & 7
+    c.push_byte(0x66)
+    if se != 0 { c.push_byte(0x40u8 | se) }
+    c.push_bytes([0x0fu8, 0x2e, 0xc0u8 | sl])
+}
+
+priv fn emit_alu_gpr_imm(mut c: std.bytes.Bytes, dst: i32, subop: u8, imm: i64) {
+    let de = gpr_ext(dst); let dl = gpr_low(dst)
+    if fits_i8(imm) {
+        c.push_bytes([0x48u8 | de, 0x83, 0xc0u8 | (subop << 3) | dl, (imm & 255).to_u8()])
+    } else {
+        c.push_bytes([0x48u8 | de, 0x81, 0xc0u8 | (subop << 3) | dl])
+        wr32(mut c, imm.to_u32())
+    }
+}
+
+priv fn emit_alu_gpr_gpr(mut c: std.bytes.Bytes, opcode: u8, dst: i32, src: i32) {
+    let de = gpr_ext(dst); let dl = gpr_low(dst)
+    let se = gpr_ext(src); let sl = gpr_low(src)
+    c.push_bytes([0x48u8 | (de << 2) | se, opcode, 0xc0u8 | (dl << 3) | sl])
+}
+
+priv fn emit_shift_gpr_imm(mut c: std.bytes.Bytes, dst: i32, subop: u8, imm: i64) {
+    let de = gpr_ext(dst); let dl = gpr_low(dst)
+    c.push_bytes([0x48u8 | de, 0xc1, 0xc0u8 | (subop << 3) | dl, (imm & 63).to_u8()])
+}
+
+priv fn emit_imul_gpr_gpr_imm(mut c: std.bytes.Bytes, dst: i32, src: i32, imm: i64) {
+    let de = gpr_ext(dst); let dl = gpr_low(dst)
+    let se = gpr_ext(src); let sl = gpr_low(src)
+    if imm == 3 && sl != 4 && sl != 5 {
+        c.push_bytes([0x48u8 | (de << 2) | (se << 1) | se, 0x8d, (dl << 3) | 4u8, 0x40u8 | (sl << 3) | sl])
+    } else if fits_i8(imm) {
+        c.push_bytes([0x48u8 | (de << 2) | se, 0x6b, 0xc0u8 | (dl << 3) | sl, (imm & 255).to_u8()])
+    } else {
+        c.push_bytes([0x48u8 | (de << 2) | se, 0x69, 0xc0u8 | (dl << 3) | sl])
+        wr32(mut c, imm.to_u32())
+    }
+}
+
+priv fn emit_imul_gpr_gpr(mut c: std.bytes.Bytes, dst: i32, src: i32) {
+    let de = gpr_ext(dst); let dl = gpr_low(dst)
+    let se = gpr_ext(src); let sl = gpr_low(src)
+    c.push_bytes([0x48u8 | (de << 2) | se, 0x0f, 0xaf, 0xc0u8 | (dl << 3) | sl])
+}
+
+priv fn emit_lea_gpr_imm(mut c: std.bytes.Bytes, dst: i32, src: i32, imm: i64) {
+    let de = gpr_ext(dst); let dl = gpr_low(dst)
+    let se = gpr_ext(src); let sl = gpr_low(src)
+    c.push_bytes([0x48u8 | (de << 2) | se, 0x8d, 0x40u8 | (dl << 3) | sl, (imm & 255).to_u8()])
+}
+
+priv fn emit_sse_xx(mut c: std.bytes.Bytes, opb: u8, dst_x: u8, src_x: u8) {
+    let de = dst_x >> 3; let dl = dst_x & 7
+    let se = src_x >> 3; let sl = src_x & 7
+    c.push_byte(0xf2)
+    if de != 0 || se != 0 { c.push_byte(0x40u8 | (de << 2) | se) }
+    c.push_bytes([0x0fu8, opb, 0xc0u8 | (dl << 3) | sl])
+}
+
+priv fn emit_ucomisd_xx(mut c: std.bytes.Bytes, lhs_x: u8, rhs_x: u8) {
+    let le = lhs_x >> 3; let ll = lhs_x & 7
+    let re = rhs_x >> 3; let rl = rhs_x & 7
+    c.push_byte(0x66)
+    if le != 0 || re != 0 { c.push_byte(0x40u8 | (le << 2) | re) }
+    c.push_bytes([0x0fu8, 0x2e, 0xc0u8 | (ll << 3) | rl])
+}
+
+priv fn emit_gpr_to_argreg(mut c: std.bytes.Bytes, arg_i: u32, src: i32, is_win64: bool) {
+    let se = gpr_ext(src); let sl = gpr_low(src)
+    if is_win64 {
+        match arg_i {
+            0 => emit_mov_rr_raw(mut c, 0, 1, se, sl),
+            1 => emit_mov_rr_raw(mut c, 0, 2, se, sl),
+            2 => emit_mov_rr_raw(mut c, 1, 0, se, sl),
+            3 => emit_mov_rr_raw(mut c, 1, 1, se, sl),
+            _ => {}
+        }
+    } else {
+        match arg_i {
+            0 => emit_mov_rr_raw(mut c, 0, 7, se, sl),
+            1 => emit_mov_rr_raw(mut c, 0, 6, se, sl),
+            2 => emit_mov_rr_raw(mut c, 0, 2, se, sl),
+            3 => emit_mov_rr_raw(mut c, 0, 1, se, sl),
+            4 => emit_mov_rr_raw(mut c, 1, 0, se, sl),
+            5 => emit_mov_rr_raw(mut c, 1, 1, se, sl),
+            _ => {}
+        }
+    }
+}
+
+priv fn emit_mov_gpr_gpr(mut c: std.bytes.Bytes, dst: i32, src: i32) {
+    emit_mov_rr_raw(mut c, gpr_ext(dst), gpr_low(dst), gpr_ext(src), gpr_low(src))
+}
+
+priv fn emit_mov_rax_gpr(mut c: std.bytes.Bytes, src: i32) {
+    emit_mov_rr_raw(mut c, 0, 0, gpr_ext(src), gpr_low(src))
+}
+
+priv fn emit_mov_rcx_gpr(mut c: std.bytes.Bytes, src: i32) {
+    emit_mov_rr_raw(mut c, 0, 1, gpr_ext(src), gpr_low(src))
+}
+
+priv fn emit_mov_gpr_rax(mut c: std.bytes.Bytes, dst: i32) {
+    emit_mov_rr_raw(mut c, gpr_ext(dst), gpr_low(dst), 0, 0)
+}
+
+priv fn emit_mov_imm_gpr(mut c: std.bytes.Bytes, dst: i32, imm: u64) {
+    let de = gpr_ext(dst)
+    let dl = gpr_low(dst)
+    if imm == 0 {
+        if de != 0 { c.push_byte(0x45) }
+        c.push_bytes([0x31u8, 0xc0u8 | (dl << 3) | dl])
+    } else if imm <= 0x7fffffffu64 {
+        if de != 0 { c.push_byte(0x41) }
+        c.push_byte(0xb8u8 | dl)
+        wr32(mut c, imm.to_u32())
+    } else {
+        c.push_bytes([0x48u8 | de, 0xb8u8 | dl])
+        wr64(mut c, imm)
+    }
+}
+
+priv fn emit_movsd_xx(mut c: std.bytes.Bytes, dst_x: u8, src_x: u8) {
+    if dst_x == src_x { return }
+    let de = dst_x >> 3
+    let dl = dst_x & 7
+    let se = src_x >> 3
+    let sl = src_x & 7
+    c.push_byte(0xf2)
+    if de != 0 || se != 0 { c.push_byte(0x40u8 | (de << 2) | se) }
+    c.push_bytes([0x0fu8, 0x10, 0xc0u8 | (dl << 3) | sl])
+}
+
+priv fn emit_movq_xmm_rax(mut c: std.bytes.Bytes, dst_x: u8) {
+    let de = dst_x >> 3
+    let dl = dst_x & 7
+    c.push_bytes([0x66u8, 0x48u8 | (de << 2), 0x0f, 0x6e, 0xc0u8 | (dl << 3)])
+}
+
+priv fn emit_movq_rax_xmm(mut c: std.bytes.Bytes, src_x: u8) {
+    let se = src_x >> 3
+    let sl = src_x & 7
+    c.push_bytes([0x66u8, 0x48u8 | (se << 2), 0x0f, 0x7e, 0xc0u8 | (sl << 3)])
+}
+
+priv fn emit_load_rax(mut c: std.bytes.Bytes, disp: i32) { c.push_bytes([0x48u8, 0x8b, 0x85]); wr32(mut c, disp.to_u32()) }
+priv fn emit_load_rcx(mut c: std.bytes.Bytes, disp: i32) { c.push_bytes([0x48u8, 0x8b, 0x8d]); wr32(mut c, disp.to_u32()) }
+priv fn emit_store_rax(mut c: std.bytes.Bytes, disp: i32) { c.push_bytes([0x48u8, 0x89, 0x85]); wr32(mut c, disp.to_u32()) }
+priv fn emit_lea_rax(mut c: std.bytes.Bytes, disp: i32) { c.push_bytes([0x48u8, 0x8d, 0x85]); wr32(mut c, disp.to_u32()) }
+priv fn emit_movabs_rax(mut c: std.bytes.Bytes, imm: u64) {
+    if imm == 0 { c.push_bytes([0x31u8, 0xc0]) }
+    else if imm <= 0x7fffffffu64 { c.push_byte(0xb8); wr32(mut c, imm.to_u32()) }
+    else { c.push_bytes([0x48u8, 0xb8]); wr64(mut c, imm) }
+}
+
+priv fn emit_load_xmm0(mut c: std.bytes.Bytes, disp: i32) { c.push_bytes([0xf2u8, 0x0f, 0x10, 0x85]); wr32(mut c, disp.to_u32()) }
+priv fn emit_load_xmm1(mut c: std.bytes.Bytes, disp: i32) { c.push_bytes([0xf2u8, 0x0f, 0x10, 0x8d]); wr32(mut c, disp.to_u32()) }
+priv fn emit_store_xmm0(mut c: std.bytes.Bytes, disp: i32) { c.push_bytes([0xf2u8, 0x0f, 0x11, 0x85]); wr32(mut c, disp.to_u32()) }
+
+priv fn load_vreg_rax(mut c: std.bytes.Bytes, ra: RegAlloc, v: u32) {
+    let idx = v.to_u64()
+    if ra.vreg_skip_emit[idx] && ra.vreg_is_imm[idx] {
+        emit_movabs_rax(mut c, ra.vreg_imm_val[idx].to_u64())
+        return
+    }
+    let r = ra.vreg_reg[idx]
+    if r >= 0 && r <= 10 { emit_mov_rax_gpr(mut c, r) }
+    else if r >= 20 { emit_movq_rax_xmm(mut c, xmm_hw(r)) }
+    else { emit_load_rax(mut c, ra.vreg_spill[idx]) }
+}
+
+priv fn load_vreg_rcx(mut c: std.bytes.Bytes, ra: RegAlloc, v: u32) {
+    let idx = v.to_u64()
+    if ra.vreg_skip_emit[idx] && ra.vreg_is_imm[idx] {
+        emit_movabs_rax(mut c, ra.vreg_imm_val[idx].to_u64())
+        c.push_bytes([0x48u8, 0x89, 0xc1])
+        return
+    }
+    let r = ra.vreg_reg[idx]
+    if r >= 0 && r <= 10 { emit_mov_rcx_gpr(mut c, r) }
+    else if r >= 20 { emit_movq_rax_xmm(mut c, xmm_hw(r)); c.push_bytes([0x48u8, 0x89, 0xc1]) }
+    else { emit_load_rcx(mut c, ra.vreg_spill[idx]) }
+}
+
+priv fn store_rax_vreg(mut c: std.bytes.Bytes, ra: RegAlloc, v: u32) {
+    let r = ra.vreg_reg[v.to_u64()]
+    if r >= 0 && r <= 10 { emit_mov_gpr_rax(mut c, r) }
+    else if r >= 20 { emit_movq_xmm_rax(mut c, xmm_hw(r)) }
+    else { emit_store_rax(mut c, ra.vreg_spill[v.to_u64()]) }
+}
+
+priv fn load_vreg_xmm0(mut c: std.bytes.Bytes, ra: RegAlloc, v: u32) {
+    let r = ra.vreg_reg[v.to_u64()]
+    if r >= 20 { emit_movsd_xx(mut c, 0, xmm_hw(r)) }
+    else if r >= 0 && r <= 10 { emit_mov_rax_gpr(mut c, r); emit_movq_xmm_rax(mut c, 0) }
+    else { emit_load_xmm0(mut c, ra.vreg_spill[v.to_u64()]) }
+}
+
+priv fn load_vreg_xmm1(mut c: std.bytes.Bytes, ra: RegAlloc, v: u32) {
+    let r = ra.vreg_reg[v.to_u64()]
+    if r >= 20 { emit_movsd_xx(mut c, 1, xmm_hw(r)) }
+    else if r >= 0 && r <= 10 { emit_mov_rax_gpr(mut c, r); emit_movq_xmm_rax(mut c, 1) }
+    else { emit_load_xmm1(mut c, ra.vreg_spill[v.to_u64()]) }
+}
+
+priv fn store_xmm0_vreg(mut c: std.bytes.Bytes, ra: RegAlloc, v: u32) {
+    let r = ra.vreg_reg[v.to_u64()]
+    if r >= 20 { emit_movsd_xx(mut c, xmm_hw(r), 0) }
+    else if r >= 0 && r <= 10 { emit_movq_rax_xmm(mut c, 0); emit_mov_gpr_rax(mut c, r) }
+    else { emit_store_xmm0(mut c, ra.vreg_spill[v.to_u64()]) }
+}
+
+priv fn emit_param_to_rax(mut c: std.bytes.Bytes, idx: u32, is_win64: bool) {
+    if is_win64 {
+        match idx {
+            0 => c.push_bytes([0x48u8, 0x89, 0xc8]),
+            1 => c.push_bytes([0x48u8, 0x89, 0xd0]),
+            2 => c.push_bytes([0x4cu8, 0x89, 0xc0]),
+            3 => c.push_bytes([0x4cu8, 0x89, 0xc8]),
+            _ => emit_load_rax(mut c, 48 + (idx - 4).to_i32() * 8)
+        }
+    } else {
+        match idx {
+            0 => c.push_bytes([0x48u8, 0x89, 0xf8]),
+            1 => c.push_bytes([0x48u8, 0x89, 0xf0]),
+            2 => c.push_bytes([0x48u8, 0x89, 0xd0]),
+            3 => c.push_bytes([0x48u8, 0x89, 0xc8]),
+            4 => c.push_bytes([0x4cu8, 0x89, 0xc0]),
+            5 => c.push_bytes([0x4cu8, 0x89, 0xc8]),
+            _ => emit_load_rax(mut c, 16 + (idx - 6).to_i32() * 8)
+        }
+    }
+}
+
+priv fn emit_rax_to_argreg(mut c: std.bytes.Bytes, idx: u32, is_win64: bool) {
+    if is_win64 {
+        match idx {
+            0 => c.push_bytes([0x48u8, 0x89, 0xc1]),
+            1 => c.push_bytes([0x48u8, 0x89, 0xc2]),
+            2 => c.push_bytes([0x49u8, 0x89, 0xc0]),
+            3 => c.push_bytes([0x49u8, 0x89, 0xc1]),
+            _ => {}
+        }
+    } else {
+        match idx {
+            0 => c.push_bytes([0x48u8, 0x89, 0xc7]),
+            1 => c.push_bytes([0x48u8, 0x89, 0xc6]),
+            2 => c.push_bytes([0x48u8, 0x89, 0xc2]),
+            3 => c.push_bytes([0x48u8, 0x89, 0xc1]),
+            4 => c.push_bytes([0x49u8, 0x89, 0xc0]),
+            5 => c.push_bytes([0x49u8, 0x89, 0xc1]),
+            _ => {}
+        }
+    }
+}
+
+// Linear-Scan x86_64 Register Allocator + LICM Float Hoisting + Zero-Copy Local Aliasing + Imm Folding
+priv fn allocate_regs(f: IRFunc, is_win64: bool) -> RegAlloc {
+    let nl = f.num_locals.to_u64()
+    let nv = f.next_vreg.to_u64()
+
+    let local_addr: Vec<bool> = Vec.with_capacity(nl)
+    let local_f64: Vec<bool> = Vec.with_capacity(nl)
+    let local_reg: Vec<i32> = Vec.with_capacity(nl)
+    let local_spill: Vec<i32> = Vec.with_capacity(nl)
+    for _ in 0..nl { local_addr.push(false); local_f64.push(false); local_reg.push(-1); local_spill.push(0) }
+
+    let v_def_bb: Vec<u32> = Vec.with_capacity(nv)
+    let v_def_pos: Vec<u32> = Vec.with_capacity(nv)
+    let v_last_pos: Vec<u32> = Vec.with_capacity(nv)
+    let v_cross_bb: Vec<bool> = Vec.with_capacity(nv)
+    let v_is_f64: Vec<bool> = Vec.with_capacity(nv)
+    let v_is_imm: Vec<bool> = Vec.with_capacity(nv)
+    let v_imm_val: Vec<i64> = Vec.with_capacity(nv)
+    let v_imm_unfoldable: Vec<bool> = Vec.with_capacity(nv)
+    let v_load_slot: Vec<i32> = Vec.with_capacity(nv)
+    let v_f64_const_bits: Vec<u64> = Vec.with_capacity(nv)
+    let v_is_f64_const: Vec<bool> = Vec.with_capacity(nv)
+    let vreg_reg: Vec<i32> = Vec.with_capacity(nv)
+    let vreg_spill: Vec<i32> = Vec.with_capacity(nv)
+    let vreg_skip_emit: Vec<bool> = Vec.with_capacity(nv)
+
+    for vi in 0..nv {
+        v_def_bb.push(0); v_def_pos.push(0); v_last_pos.push(0); v_cross_bb.push(false)
+        let is_f = vi < f.vreg_tys.len() && (f.vreg_tys[vi] == TY_F64.to_u32() || f.vreg_tys[vi] == TY_F32.to_u32())
+        v_is_f64.push(is_f)
+        v_is_imm.push(false); v_imm_val.push(0); v_imm_unfoldable.push(false)
+        v_load_slot.push(-1); v_f64_const_bits.push(0); v_is_f64_const.push(false)
+        vreg_reg.push(-1); vreg_spill.push(0); vreg_skip_emit.push(false)
+    }
+
+    let has_call = false
+    let call_positions: Vec<u32> = Vec.new()
+    let param_positions: Vec<u32> = Vec.new()
+    // Track store positions per local: flat vectors (store_slot, store_pos)
+    let store_slots: Vec<u32> = Vec.new()
+    let store_positions: Vec<u32> = Vec.new()
+    let pos: u32 = 0
+
+    for bi in 0..f.blocks.len() {
+        for inst in f.blocks[bi].insts {
+            if inst.dead { pos += 1; continue }
+            let d = inst.dst.to_u64()
+            if d < nv {
+                v_def_bb.items.set(d, bi.to_u32())
+                v_def_pos.items.set(d, pos)
+                v_last_pos.items.set(d, pos)
+                if inst.op == IR_CONST_INT {
+                    let sv = inst.imm.to_i64()
+                    if fits_i32(sv) {
+                        v_is_imm.items.set(d, true)
+                        v_imm_val.items.set(d, sv)
+                    }
+                } else if inst.op == IR_CONST_F64 {
+                    v_is_f64_const.items.set(d, true)
+                    v_f64_const_bits.items.set(d, inst.imm)
+                } else if inst.op == IR_LOAD_LOCAL && inst.a.to_u64() < nl {
+                    v_load_slot.items.set(d, inst.a.to_i32())
+                }
+            }
+            if inst.op == IR_ADDR_LOCAL && inst.a.to_u64() < nl {
+                local_addr.items.set(inst.a.to_u64(), true)
+            }
+            if inst.op == IR_STORE_LOCAL && inst.a.to_u64() < nl {
+                store_slots.push(inst.a)
+                store_positions.push(pos)
+            }
+            if (inst.op == IR_LOAD_LOCAL || inst.op == IR_STORE_LOCAL) && inst.a.to_u64() < nl {
+                if inst.ty == TY_F64.to_u32() || inst.ty == TY_F32.to_u32() {
+                    local_f64.items.set(inst.a.to_u64(), true)
+                }
+            }
+            if inst.op == IR_CALL { has_call = true; call_positions.push(pos) }
+            if inst.op == IR_PARAM { param_positions.push(pos) }
+
+            let u1 = std.u32.MAX
+            let u2 = std.u32.MAX
+            let u3 = std.u32.MAX
+            let u2_foldable = false
+            if inst.op == IR_STORE_LOCAL { u1 = inst.b }
+            else if inst.op == IR_LOAD_MEM || inst.op == IR_NEG || inst.op == IR_BITNOT || inst.op == IR_FNEG ||
+                    inst.op == IR_I2F || inst.op == IR_F2I || inst.op == IR_BITCAST || inst.op == IR_CAST || inst.op == IR_CTZ {
+                u1 = inst.a
+            } else if inst.op == IR_RET {
+                if inst.a != std.u32.MAX { u1 = inst.a }
+            } else if inst.op == IR_BR_COND {
+                u1 = inst.a
+            } else if inst.op == IR_SELECT {
+                u1 = inst.a; u2 = inst.b; u3 = inst.imm.to_u32()
+            } else if inst.op == IR_STORE_MEM || (inst.op >= IR_ADD && inst.op <= IR_FCMP_LE) {
+                u1 = inst.a; u2 = inst.b
+                if inst.op == IR_ADD || inst.op == IR_SUB || inst.op == IR_MUL ||
+                   inst.op == IR_AND || inst.op == IR_OR || inst.op == IR_XOR ||
+                   inst.op == IR_SHL || inst.op == IR_SHR ||
+                   (inst.op >= IR_CMP_EQ && inst.op <= IR_CMP_GE) {
+                    u2_foldable = true
+                }
+            }
+
+            if u1.to_u64() < nv {
+                let idx = u1.to_u64()
+                if pos > v_last_pos[idx] { v_last_pos.items.set(idx, pos) }
+                if v_def_bb[idx] != bi.to_u32() { v_cross_bb.items.set(idx, true) }
+                v_imm_unfoldable.items.set(idx, true)
+            }
+            if u2.to_u64() < nv {
+                let idx = u2.to_u64()
+                if pos > v_last_pos[idx] { v_last_pos.items.set(idx, pos) }
+                if v_def_bb[idx] != bi.to_u32() { v_cross_bb.items.set(idx, true) }
+                if !u2_foldable { v_imm_unfoldable.items.set(idx, true) }
+            }
+            if u3.to_u64() < nv {
+                let idx = u3.to_u64()
+                if pos > v_last_pos[idx] { v_last_pos.items.set(idx, pos) }
+                if v_def_bb[idx] != bi.to_u32() { v_cross_bb.items.set(idx, true) }
+                v_imm_unfoldable.items.set(idx, true)
+            }
+            if inst.op == IR_CALL {
+                for ca in inst.args {
+                    if ca.to_u64() < nv {
+                        let idx = ca.to_u64()
+                        if pos > v_last_pos[idx] { v_last_pos.items.set(idx, pos) }
+                        if v_def_bb[idx] != bi.to_u32() { v_cross_bb.items.set(idx, true) }
+                        v_imm_unfoldable.items.set(idx, true)
+                    }
+                }
+            }
+            pos += 1
+        }
+    }
+
+    let used_callee: Vec<bool> = Vec.with_capacity(5)
+    let callee_free_at: Vec<u32> = Vec.with_capacity(5)
+    for _ in 0..5 { used_callee.push(false); callee_free_at.push(0) }
+
+    let gpr_pool_end: u64 = if has_call { 2 } else if is_win64 { 4 } else { 6 }
+    let leaf_gpr_lim: u64 = if is_win64 { 4 } else { 6 }
+    let xmm_pool_end: u64 = if is_win64 { 4 } else { 6 }
+    let gpr_free_at: Vec<u32> = Vec.with_capacity(6)
+    for _ in 0..6 { gpr_free_at.push(0) }
+    let xmm_free_at: Vec<u32> = Vec.with_capacity(6)
+    for _ in 0..6 { xmm_free_at.push(0) }
+
+    // If any local has its address taken (e.g., local array base), keep all locals contiguous on stack
+    let any_local_addr = false
+    for s in 0..nl { if local_addr[s] { any_local_addr = true; break } }
+
+    // 1. Promote non-address-taken scalar locals: caller-saved r8/r9/rsi/rdi first in parameterless leaf fns!
+    let next_callee: u64 = 0
+    let next_leaf_gpr: u64 = 2
+    let next_leaf_xmm: i32 = 20
+    for s in 0..nl {
+        if any_local_addr || local_addr[s] { continue }
+        if local_f64[s] {
+            if !has_call && !is_win64 && next_leaf_xmm <= 25 {
+                local_reg.items.set(s, next_leaf_xmm)
+                next_leaf_xmm += 1
+            }
+        } else {
+            if !has_call && f.param_tys.len() == 0 && next_leaf_gpr < leaf_gpr_lim {
+                local_reg.items.set(s, (5 + next_leaf_gpr).to_i32())
+                gpr_free_at.items.set(next_leaf_gpr, std.u32.MAX)
+                next_leaf_gpr += 1
+            } else if next_callee < 5 {
+                local_reg.items.set(s, next_callee.to_i32())
+                used_callee.items.set(next_callee, true)
+                callee_free_at.items.set(next_callee, std.u32.MAX)
+                next_callee += 1
+            }
+        }
+    }
+
+    // 1b. Loop-Invariant Float Constant Hoisting (LICM): in leaf functions, hoist unique f64 constants
+    // used in non-entry blocks (bi > 0) into remaining free xmm8..xmm15 registers!
+    let hoisted_f64: Vec<HoistedF64> = Vec.new()
+    if !has_call && !is_win64 {
+        for vi in 0..nv {
+            if v_is_f64_const[vi] && v_def_bb[vi] > 0 {
+                let bits = v_f64_const_bits[vi]
+                let found_xmm: i32 = -1
+                for hf in hoisted_f64 {
+                    if hf.bits == bits { found_xmm = hf.xmm_code; break }
+                }
+                if found_xmm == -1 && next_leaf_xmm <= 27 {
+                    found_xmm = next_leaf_xmm
+                    next_leaf_xmm += 1
+                    hoisted_f64.push(HoistedF64 { bits: bits, xmm_code: found_xmm })
+                }
+                if found_xmm != -1 {
+                    vreg_reg.items.set(vi, found_xmm)
+                    vreg_skip_emit.items.set(vi, true)
+                }
+            }
+        }
+    }
+
+    // 2. Linear-scan allocation in monotonic instruction pos order + Zero-Copy IR_LOAD_LOCAL aliasing + Folded-Imm suppression
+    for bi in 0..f.blocks.len() {
+        for inst in f.blocks[bi].insts {
+            if inst.dead || inst.dst == std.u32.MAX { continue }
+            let vi = inst.dst.to_u64()
+            if vi >= nv || vreg_skip_emit[vi] { continue }
+
+        // Suppress emitting IR_CONST_INT if every single use folds it as an immediate!
+        if v_is_imm[vi] && !v_imm_unfoldable[vi] && v_last_pos[vi] > v_def_pos[vi] {
+            vreg_skip_emit.items.set(vi, true)
+            continue
+        }
+
+        let dpos = v_def_pos[vi]
+        let lpos = v_last_pos[vi]
+
+        // Zero-copy IR_LOAD_LOCAL aliasing: if local is in a hardware reg, same BB, and not stored before last_pos
+        let ls = v_load_slot[vi]
+        if ls >= 0 && !v_cross_bb[vi] {
+            let lr = local_reg[ls.to_u64()]
+            if lr >= 0 {
+                let mutated = false
+                for si in 0..store_slots.len() {
+                    if store_slots[si] == ls.to_u32() && store_positions[si] > dpos && store_positions[si] <= lpos {
+                        mutated = true; break
+                    }
+                }
+                if !mutated {
+                    vreg_reg.items.set(vi, lr)
+                    vreg_skip_emit.items.set(vi, true)
+                    continue
+                }
+            }
+        }
+
+        let crosses_call = false
+        for cp in call_positions {
+            if cp > dpos && cp < lpos { crosses_call = true; break }
+        }
+        let crosses_param = false
+        for pp in param_positions {
+            if pp > dpos && pp < lpos { crosses_param = true; break }
+        }
+        if v_is_f64[vi] {
+            if !crosses_call && !v_cross_bb[vi] {
+                for xi in 0..xmm_pool_end {
+                    if xmm_free_at[xi] <= dpos {
+                        vreg_reg.items.set(vi, 28 + xi.to_i32())
+                        xmm_free_at.items.set(xi, lpos)
+                        break
+                    }
+                }
+            }
+        } else {
+            if crosses_call || v_cross_bb[vi] {
+                for ci in 0..5 {
+                    if callee_free_at[ci] <= dpos {
+                        vreg_reg.items.set(vi, ci.to_i32())
+                        used_callee.items.set(ci, true)
+                        callee_free_at.items.set(ci, lpos)
+                        break
+                    }
+                }
+            } else {
+                let lim: u64 = if crosses_param { 2 } else { gpr_pool_end }
+                for gi in 0..lim {
+                    if gpr_free_at[gi] <= dpos {
+                        vreg_reg.items.set(vi, 5 + gi.to_i32())
+                        gpr_free_at.items.set(gi, lpos)
+                        break
+                    }
+                }
+            }
+        }
+        }
+    }
+
+    // 3. Compact stack slots only for truly spilled locals & vregs
+    let n_saved: u32 = 0
+    for ci in 0..5 { if used_callee[ci] { n_saved += 1 } }
+    let spill_idx: u32 = 0
+    if any_local_addr {
+        // Place local 0 at lowest stack address so arr[0], arr[1], ... grow safely upward toward rbp
+        for s in 0..nl {
+            local_spill.items.set(s, 0 - ((n_saved + 1 + s.to_u32()).to_i32() * 8))
+        }
+        spill_idx += nl.to_u32()
+    } else {
+        for s in 0..nl {
+            if local_reg[s] == -1 {
+                local_spill.items.set(s, 0 - ((n_saved + 1 + spill_idx).to_i32() * 8))
+                spill_idx += 1
+            }
+        }
+    }
+    for vi in 0..nv {
+        if vreg_reg[vi] == -1 && !vreg_skip_emit[vi] {
+            vreg_spill.items.set(vi, 0 - ((n_saved + 1 + spill_idx).to_i32() * 8))
+            spill_idx += 1
+        }
+    }
+
+    let frame_sz: u32 = 0
+    if spill_idx > 0 || has_call {
+        let raw_b = spill_idx * 8
+        let total = n_saved * 8 + raw_b
+        let aligned = (total + 15) & ~15u32
+        frame_sz = aligned - n_saved * 8
+    }
+
+    RegAlloc {
+        local_reg: local_reg, local_spill: local_spill,
+        vreg_reg: vreg_reg, vreg_spill: vreg_spill,
+        vreg_last_pos: v_last_pos, vreg_is_imm: v_is_imm, vreg_imm_val: v_imm_val,
+        vreg_skip_emit: vreg_skip_emit, hoisted_f64: hoisted_f64,
+        used_callee: used_callee, n_saved: n_saved, frame_sz: frame_sz, has_call: has_call
+    }
+}
+
+priv fn emit_epilogue(mut code: std.bytes.Bytes, ra: RegAlloc) {
+    if !ra.has_call && ra.n_saved == 0 && ra.frame_sz == 0 {
+        code.push_byte(0xc3)
+    } else if ra.n_saved == 0 {
+        code.push_bytes([0xc9u8, 0xc3])
+    } else {
+        let disp: i8 = (0 - (ra.n_saved.to_i32() * 8)).to_i8()
+        code.push_bytes([0x48u8, 0x8d, 0x65, disp.to_u8()])
+        let ci: u64 = 5
+        while ci > 0 {
+            ci -= 1
+            if ra.used_callee[ci] { emit_pop_gpr(mut code, ci.to_i32()) }
+        }
+        code.push_bytes([0x5du8, 0xc3])
+    }
+}
+
+priv fn emit_function_x64(mut code: std.bytes.Bytes, mut relocs: Vec<RelocRec>, f: IRFunc, is_win64: bool) -> FuncSym {
+    let start_off = code.view_of().len()
+    let ra = allocate_regs(f, is_win64)
+
+    // Early frameless base-case fast-path before prologue:
+    // If non-leaf 1-int-arg function starts with `if (param0 <= K) return param0`, return before pushing frame!
+    let early_base_emitted = false
+    if ra.has_call && f.param_tys.len() == 1 && f.blocks.len() >= 3 && f.blocks[0].insts.len() >= 5 && f.blocks[1].insts.len() == 2 {
+        let i0 = f.blocks[0].insts[0]
+        let i1 = f.blocks[0].insts[1]
+        let i2 = f.blocks[0].insts[2]
+        let i3 = f.blocks[0].insts[3]
+        let i4 = f.blocks[0].insts[4]
+        let b1_0 = f.blocks[1].insts[0]
+        let b1_1 = f.blocks[1].insts[1]
+        if i0.op == IR_PARAM && i0.a == 0 && i1.op == IR_STORE_LOCAL && i1.b == i0.dst &&
+           i2.op == IR_CONST_INT && i3.op == IR_CMP_LE && i3.a == i0.dst && i3.b == i2.dst &&
+           i4.op == IR_BR_COND && i4.a == i3.dst && i4.b == 1 && i4.imm == 2 &&
+           b1_0.op == IR_LOAD_LOCAL && b1_1.op == IR_RET && b1_1.a == b1_0.dst {
+            let kv = i2.imm.to_i64()
+            if fits_i8(kv) {
+                if is_win64 {
+                    // cmp rcx, kv; jg +4; mov rax, rcx; ret
+                    code.push_bytes([0x48u8, 0x83, 0xf9, (kv & 255).to_u8(), 0x7f, 0x04, 0x48, 0x89, 0xc8, 0xc3])
+                } else {
+                    // cmp rdi, kv; jg +4; mov rax, rdi; ret
+                    code.push_bytes([0x48u8, 0x83, 0xff, (kv & 255).to_u8(), 0x7f, 0x04, 0x48, 0x89, 0xf8, 0xc3])
+                }
+                early_base_emitted = true
+            }
+        }
+    }
+
+    // Prologue (frameless for leaf functions with 0 spills and 0 callee-saved regs)
+    let frameless = !ra.has_call && ra.n_saved == 0 && ra.frame_sz == 0
+    if !frameless {
+        code.push_bytes([0x55u8, 0x48, 0x89, 0xe5])
+    }
+    for ci in 0..5 {
+        if ra.used_callee[ci] { emit_push_gpr(mut code, ci.to_i32()) }
+    }
+    if ra.frame_sz > 0 {
+        if ra.frame_sz <= 127 {
+            code.push_bytes([0x48u8, 0x83, 0xec, ra.frame_sz.to_u8()])
+        } else {
+            code.push_bytes([0x48u8, 0x81, 0xec])
+            wr32(mut code, ra.frame_sz)
+        }
+    }
+
+    // Materialize loop-invariant hoisted f64 constants ONCE outside all loops!
+    for hf in ra.hoisted_f64 {
+        emit_movabs_rax(mut code, hf.bits)
+        emit_movq_xmm_rax(mut code, xmm_hw(hf.xmm_code))
+    }
+
+    let bb_offs: Vec<u64> = Vec.with_capacity(f.blocks.len())
+    let patches: Vec<Patch32> = Vec.new()
+    let pos: u32 = 0
+    let nblocks = f.blocks.len()
+
+    for bi in 0..nblocks {
+        bb_offs.push(code.view_of().len())
+        let ninst = f.blocks[bi].insts.len()
+        let next_bb_id: u32 = (bi + 1).to_u32()
+        if early_base_emitted && bi == 0 {
+            // param0 > kv already verified before prologue: store param0 (rdi or rcx) -> n_slot and fall directly into bb2!
+            let lr0 = ra.local_reg[f.blocks[0].insts[1].a.to_u64()]
+            if is_win64 {
+                if lr0 >= 0 && lr0 <= 10 { emit_mov_rr_raw(mut code, gpr_ext(lr0), gpr_low(lr0), 0, 1) }
+                else { code.push_bytes([0x48u8, 0x89, 0xc8]); emit_store_rax(mut code, ra.local_spill[f.blocks[0].insts[1].a.to_u64()]) }
+            } else {
+                if lr0 >= 0 && lr0 <= 10 { emit_mov_gpr_gpr(mut code, lr0, 10) }
+                else { code.push_bytes([0x48u8, 0x89, 0xf8]); emit_store_rax(mut code, ra.local_spill[f.blocks[0].insts[1].a.to_u64()]) }
+            }
+            pos += ninst.to_u32()
+            continue
+        }
+        if early_base_emitted && bi == 1 {
+            // bb1 already handled before prologue; skip dead block so bb0 falls directly into bb2!
+            pos += ninst.to_u32()
+            continue
+        }
+        let ii: u64 = 0
+        while ii < ninst {
+            let inst = f.blocks[bi].insts[ii]
+            if inst.dead { pos += 1; ii += 1; continue }
+
+            // Skip zero-copy aliased loads, hoisted f64 constants, and fully-folded int constants
+            if inst.dst.to_u64() < ra.vreg_skip_emit.len() && ra.vreg_skip_emit[inst.dst.to_u64()] &&
+               (inst.op == IR_CONST_INT || inst.op == IR_CONST_F64 || inst.op == IR_LOAD_LOCAL) {
+                pos += 1; ii += 1; continue
+            }
+
+            // Peephole 1: Fused IR_CMP_* + IR_BR_COND (direct GPR cmp + immediate + fallthrough!)
+            if inst.op >= IR_CMP_EQ && inst.op <= IR_CMP_GE && ii + 1 < ninst {
+                let nxt = f.blocks[bi].insts[ii + 1]
+                if !nxt.dead && nxt.op == IR_BR_COND && nxt.a == inst.dst && ra.vreg_last_pos[inst.dst.to_u64()] == pos + 1 {
+                    let ar = ra.vreg_reg[inst.a.to_u64()]
+                    let a_is_reg = ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[inst.a.to_u64()] && ra.vreg_is_imm[inst.a.to_u64()])
+                    if a_is_reg && ra.vreg_is_imm[inst.b.to_u64()] {
+                        emit_alu_gpr_imm(mut code, ar, 7, ra.vreg_imm_val[inst.b.to_u64()])
+                    } else if a_is_reg && ra.vreg_reg[inst.b.to_u64()] >= 0 && ra.vreg_reg[inst.b.to_u64()] <= 10 {
+                        emit_alu_gpr_gpr(mut code, 0x3b, ar, ra.vreg_reg[inst.b.to_u64()])
+                    } else {
+                        load_vreg_rax(mut code, ra, inst.a)
+                        if ra.vreg_is_imm[inst.b.to_u64()] {
+                            emit_alu_rax_imm(mut code, 7, ra.vreg_imm_val[inst.b.to_u64()])
+                        } else {
+                            let br = ra.vreg_reg[inst.b.to_u64()]
+                            if br >= 0 && br <= 10 { emit_alu_rax_gpr(mut code, 0x3b, br) }
+                            else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x39, 0xc8]) }
+                        }
+                    }
+                    let tbb = nxt.b
+                    let fbb = nxt.imm.to_u32()
+                    if tbb == next_bb_id && bi + 1 < nblocks {
+                        let inv_jcc: u8 = match inst.op {
+                            IR_CMP_EQ => 0x85, IR_CMP_NE => 0x84,
+                            IR_CMP_LT => 0x8d, IR_CMP_LE => 0x8f,
+                            IR_CMP_GT => 0x8e, _ => 0x8c
+                        }
+                        code.push_bytes([0x0fu8, inv_jcc])
+                        let at_f = code.view_of().len()
+                        wr32(mut code, 0)
+                        patches.push(Patch32 { at: at_f, target_bb: fbb })
+                    } else {
+                        let jcc: u8 = match inst.op {
+                            IR_CMP_EQ => 0x84, IR_CMP_NE => 0x85,
+                            IR_CMP_LT => 0x8c, IR_CMP_LE => 0x8e,
+                            IR_CMP_GT => 0x8f, _ => 0x8d
+                        }
+                        code.push_bytes([0x0fu8, jcc])
+                        let at_t = code.view_of().len()
+                        wr32(mut code, 0)
+                        patches.push(Patch32 { at: at_t, target_bb: tbb })
+                        if fbb != next_bb_id || bi + 1 >= nblocks {
+                            code.push_byte(0xe9)
+                            let at_f = code.view_of().len()
+                            wr32(mut code, 0)
+                            patches.push(Patch32 { at: at_f, target_bb: fbb })
+                        }
+                    }
+                    pos += 2; ii += 2; continue
+                }
+            }
+
+            // Peephole 2: Fused IR_FCMP_LT + IR_BR_COND (1-branch IEEE-754 exact via ucomisd b, a + ja/jbe!)
+            if inst.op == IR_FCMP_LT && ii + 1 < ninst {
+                let nxt = f.blocks[bi].insts[ii + 1]
+                if !nxt.dead && nxt.op == IR_BR_COND && nxt.a == inst.dst && ra.vreg_last_pos[inst.dst.to_u64()] == pos + 1 {
+                    let arx = ra.vreg_reg[inst.a.to_u64()]
+                    let brx = ra.vreg_reg[inst.b.to_u64()]
+                    if arx >= 20 && brx >= 20 {
+                        emit_ucomisd_xx(mut code, xmm_hw(brx), xmm_hw(arx))
+                    } else {
+                        load_vreg_xmm0(mut code, ra, inst.b)
+                        if arx >= 20 { emit_ucomisd_xmm0_xmm(mut code, xmm_hw(arx)) }
+                        else { load_vreg_xmm1(mut code, ra, inst.a); code.push_bytes([0x66u8, 0x0f, 0x2e, 0xc1]) }
+                    }
+                    let tbb = nxt.b
+                    let fbb = nxt.imm.to_u32()
+                    if tbb == next_bb_id && bi + 1 < nblocks {
+                        code.push_bytes([0x0fu8, 0x86])
+                        let at_f = code.view_of().len(); wr32(mut code, 0)
+                        patches.push(Patch32 { at: at_f, target_bb: fbb })
+                    } else {
+                        code.push_bytes([0x0fu8, 0x87])
+                        let at_t = code.view_of().len(); wr32(mut code, 0)
+                        patches.push(Patch32 { at: at_t, target_bb: tbb })
+                        if fbb != next_bb_id || bi + 1 >= nblocks {
+                            code.push_byte(0xe9)
+                            let at_f = code.view_of().len(); wr32(mut code, 0)
+                            patches.push(Patch32 { at: at_f, target_bb: fbb })
+                        }
+                    }
+                    pos += 2; ii += 2; continue
+                }
+            }
+
+            // Peephole 3: Fused In-Place ALU/SSE2 + IR_STORE_LOCAL
+            if ii + 1 < ninst && ra.vreg_last_pos[inst.dst.to_u64()] == pos + 1 {
+                let nxt = f.blocks[bi].insts[ii + 1]
+                if !nxt.dead && nxt.op == IR_STORE_LOCAL && nxt.b == inst.dst {
+                    let lr = ra.local_reg[nxt.a.to_u64()]
+                    if lr >= 20 && (inst.op == IR_FADD || inst.op == IR_FSUB || inst.op == IR_FMUL || inst.op == IR_FDIV) {
+                        let arx = ra.vreg_reg[inst.a.to_u64()]
+                        let brx = ra.vreg_reg[inst.b.to_u64()]
+                        let opb: u8 = match inst.op { IR_FADD => 0x58, IR_FSUB => 0x5c, IR_FMUL => 0x59, _ => 0x5e }
+                        if arx == lr && brx >= 20 {
+                            emit_sse_xx(mut code, opb, xmm_hw(lr), xmm_hw(brx))
+                            pos += 2; ii += 2; continue
+                        }
+                    } else if lr >= 0 && lr <= 10 &&
+                              (inst.op == IR_ADD || inst.op == IR_SUB || inst.op == IR_AND || inst.op == IR_OR || inst.op == IR_XOR || inst.op == IR_SHL || inst.op == IR_SHR) {
+                        let ar = ra.vreg_reg[inst.a.to_u64()]
+                        let a_is_reg = ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[inst.a.to_u64()] && ra.vreg_is_imm[inst.a.to_u64()])
+                        let b_is_imm = ra.vreg_is_imm[inst.b.to_u64()]
+                        let br = ra.vreg_reg[inst.b.to_u64()]
+                        let b_is_reg = !b_is_imm && br >= 0 && br <= 10
+                        if a_is_reg && (b_is_imm || (b_is_reg && br != lr)) {
+                            if ar != lr { emit_mov_gpr_gpr(mut code, lr, ar) }
+                            if inst.op == IR_SHL && b_is_imm {
+                                emit_shift_gpr_imm(mut code, lr, 4, ra.vreg_imm_val[inst.b.to_u64()])
+                                pos += 2; ii += 2; continue
+                            } else if inst.op == IR_SHR && b_is_imm {
+                                emit_shift_gpr_imm(mut code, lr, 7, ra.vreg_imm_val[inst.b.to_u64()])
+                                pos += 2; ii += 2; continue
+                            } else if inst.op != IR_SHL && inst.op != IR_SHR {
+                                if b_is_imm {
+                                    let subop: u8 = match inst.op { IR_ADD => 0, IR_OR => 1, IR_AND => 4, IR_SUB => 5, _ => 6 }
+                                    emit_alu_gpr_imm(mut code, lr, subop, ra.vreg_imm_val[inst.b.to_u64()])
+                                } else {
+                                    let opc: u8 = match inst.op { IR_ADD => 0x03, IR_OR => 0x0b, IR_AND => 0x23, IR_SUB => 0x2b, _ => 0x33 }
+                                    emit_alu_gpr_gpr(mut code, opc, lr, br)
+                                }
+                                pos += 2; ii += 2; continue
+                            }
+                        }
+                    }
+                }
+            }
+
+            let dr = ra.vreg_reg[inst.dst.to_u64()]
+            match inst.op {
+                IR_CONST_INT => {
+                    if dr >= 0 && dr <= 10 { emit_mov_imm_gpr(mut code, dr, inst.imm) }
+                    else { emit_movabs_rax(mut code, inst.imm); store_rax_vreg(mut code, ra, inst.dst) }
+                },
+                IR_CONST_F64 => {
+                    emit_movabs_rax(mut code, inst.imm)
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_PARAM => {
+                    emit_param_to_rax(mut code, inst.a, is_win64)
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_LOAD_LOCAL => {
+                    let lr = ra.local_reg[inst.a.to_u64()]
+                    if lr >= 0 && lr <= 10 && dr >= 0 && dr <= 10 { emit_mov_gpr_gpr(mut code, dr, lr) }
+                    else if lr >= 20 && dr >= 20 { emit_movsd_xx(mut code, xmm_hw(dr), xmm_hw(lr)) }
+                    else if lr >= 0 && lr <= 10 { emit_mov_rax_gpr(mut code, lr); store_rax_vreg(mut code, ra, inst.dst) }
+                    else if lr >= 20 { emit_movsd_xx(mut code, 0, xmm_hw(lr)); store_xmm0_vreg(mut code, ra, inst.dst) }
+                    else { emit_load_rax(mut code, ra.local_spill[inst.a.to_u64()]); store_rax_vreg(mut code, ra, inst.dst) }
+                },
+                IR_STORE_LOCAL => {
+                    let lr = ra.local_reg[inst.a.to_u64()]
+                    let sr = ra.vreg_reg[inst.b.to_u64()]
+                    if lr >= 0 && lr <= 10 && sr >= 0 && sr <= 10 && !ra.vreg_skip_emit[inst.b.to_u64()] {
+                        emit_mov_gpr_gpr(mut code, lr, sr)
+                    } else if lr >= 20 && sr >= 20 {
+                        emit_movsd_xx(mut code, xmm_hw(lr), xmm_hw(sr))
+                    } else if lr >= 0 && lr <= 10 {
+                        load_vreg_rax(mut code, ra, inst.b)
+                        emit_mov_gpr_rax(mut code, lr)
+                    } else if lr >= 20 {
+                        load_vreg_xmm0(mut code, ra, inst.b)
+                        emit_movsd_xx(mut code, xmm_hw(lr), 0)
+                    } else {
+                        load_vreg_rax(mut code, ra, inst.b)
+                        emit_store_rax(mut code, ra.local_spill[inst.a.to_u64()])
+                    }
+                },
+                IR_ADDR_LOCAL => {
+                    emit_lea_rax(mut code, ra.local_spill[inst.a.to_u64()])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_LOAD_MEM => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0x48u8, 0x8b, 0x00])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_STORE_MEM => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    load_vreg_rcx(mut code, ra, inst.b)
+                    code.push_bytes([0x48u8, 0x89, 0x08])
+                },
+                IR_ADD => {
+                    let ar = ra.vreg_reg[inst.a.to_u64()]
+                    let a_reg = ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[inst.a.to_u64()] && ra.vreg_is_imm[inst.a.to_u64()])
+                    let b_imm = ra.vreg_is_imm[inst.b.to_u64()]
+                    let br = ra.vreg_reg[inst.b.to_u64()]
+                    let b_reg = !b_imm && br >= 0 && br <= 10
+                    if dr >= 0 && dr <= 10 && a_reg && b_imm {
+                        let iv = ra.vreg_imm_val[inst.b.to_u64()]
+                        if dr != ar && fits_i8(iv) && gpr_low(ar) != 4 {
+                            emit_lea_gpr_imm(mut code, dr, ar, iv)
+                        } else {
+                            if dr != ar { emit_mov_gpr_gpr(mut code, dr, ar) }
+                            emit_alu_gpr_imm(mut code, dr, 0, iv)
+                        }
+                    } else if dr >= 0 && dr <= 10 && a_reg && b_reg && br != dr {
+                        if dr != ar { emit_mov_gpr_gpr(mut code, dr, ar) }
+                        emit_alu_gpr_gpr(mut code, 0x03, dr, br)
+                    } else if dr >= 0 && dr <= 10 && a_reg && b_reg && br == dr {
+                        emit_alu_gpr_gpr(mut code, 0x03, dr, ar)
+                    } else {
+                        load_vreg_rax(mut code, ra, inst.a)
+                        if b_imm { emit_alu_rax_imm(mut code, 0, ra.vreg_imm_val[inst.b.to_u64()]) }
+                        else if b_reg { emit_alu_rax_gpr(mut code, 0x03, br) }
+                        else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x01, 0xc8]) }
+                        store_rax_vreg(mut code, ra, inst.dst)
+                    }
+                },
+                IR_SUB => {
+                    let ar = ra.vreg_reg[inst.a.to_u64()]
+                    let a_reg = ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[inst.a.to_u64()] && ra.vreg_is_imm[inst.a.to_u64()])
+                    let b_imm = ra.vreg_is_imm[inst.b.to_u64()]
+                    let br = ra.vreg_reg[inst.b.to_u64()]
+                    let b_reg = !b_imm && br >= 0 && br <= 10
+                    if dr >= 0 && dr <= 10 && a_reg && b_imm {
+                        let iv = ra.vreg_imm_val[inst.b.to_u64()]
+                        if dr != ar && fits_i8(0 - iv) && gpr_low(ar) != 4 {
+                            emit_lea_gpr_imm(mut code, dr, ar, 0 - iv)
+                        } else {
+                            if dr != ar { emit_mov_gpr_gpr(mut code, dr, ar) }
+                            emit_alu_gpr_imm(mut code, dr, 5, iv)
+                        }
+                    } else if dr >= 0 && dr <= 10 && a_reg && b_reg && br != dr {
+                        if dr != ar { emit_mov_gpr_gpr(mut code, dr, ar) }
+                        emit_alu_gpr_gpr(mut code, 0x2b, dr, br)
+                    } else {
+                        load_vreg_rax(mut code, ra, inst.a)
+                        if b_imm { emit_alu_rax_imm(mut code, 5, ra.vreg_imm_val[inst.b.to_u64()]) }
+                        else if b_reg { emit_alu_rax_gpr(mut code, 0x2b, br) }
+                        else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x29, 0xc8]) }
+                        store_rax_vreg(mut code, ra, inst.dst)
+                    }
+                },
+                IR_MUL => {
+                    let ar = ra.vreg_reg[inst.a.to_u64()]
+                    let a_reg = ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[inst.a.to_u64()] && ra.vreg_is_imm[inst.a.to_u64()])
+                    let b_imm = ra.vreg_is_imm[inst.b.to_u64()]
+                    let br = ra.vreg_reg[inst.b.to_u64()]
+                    let b_reg = !b_imm && br >= 0 && br <= 10
+                    if dr >= 0 && dr <= 10 && a_reg && b_imm {
+                        emit_imul_gpr_gpr_imm(mut code, dr, ar, ra.vreg_imm_val[inst.b.to_u64()])
+                    } else if dr >= 0 && dr <= 10 && a_reg && b_reg && br != dr {
+                        if dr != ar { emit_mov_gpr_gpr(mut code, dr, ar) }
+                        emit_imul_gpr_gpr(mut code, dr, br)
+                    } else {
+                        load_vreg_rax(mut code, ra, inst.a)
+                        if b_imm { emit_imul_rax_imm(mut code, ra.vreg_imm_val[inst.b.to_u64()]) }
+                        else if b_reg { emit_imul_rax_gpr(mut code, br) }
+                        else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x0f, 0xaf, 0xc1]) }
+                        store_rax_vreg(mut code, ra, inst.dst)
+                    }
+                },
+                IR_SDIV => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    load_vreg_rcx(mut code, ra, inst.b)
+                    code.push_bytes([0x48u8, 0x99, 0x48, 0xf7, 0xf9])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_SREM => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    load_vreg_rcx(mut code, ra, inst.b)
+                    code.push_bytes([0x48u8, 0x99, 0x48, 0xf7, 0xf9, 0x48, 0x89, 0xd0])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_SHL => {
+                    let ar = ra.vreg_reg[inst.a.to_u64()]
+                    let a_reg = ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[inst.a.to_u64()] && ra.vreg_is_imm[inst.a.to_u64()])
+                    if dr >= 0 && dr <= 10 && a_reg && ra.vreg_is_imm[inst.b.to_u64()] {
+                        if dr != ar { emit_mov_gpr_gpr(mut code, dr, ar) }
+                        emit_shift_gpr_imm(mut code, dr, 4, ra.vreg_imm_val[inst.b.to_u64()])
+                    } else {
+                        load_vreg_rax(mut code, ra, inst.a)
+                        if ra.vreg_is_imm[inst.b.to_u64()] {
+                            code.push_bytes([0x48u8, 0xc1, 0xe0, (ra.vreg_imm_val[inst.b.to_u64()] & 63).to_u8()])
+                        } else {
+                            load_vreg_rcx(mut code, ra, inst.b)
+                            code.push_bytes([0x48u8, 0xd3, 0xe0])
+                        }
+                        store_rax_vreg(mut code, ra, inst.dst)
+                    }
+                },
+                IR_SHR => {
+                    let ar = ra.vreg_reg[inst.a.to_u64()]
+                    let a_reg = ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[inst.a.to_u64()] && ra.vreg_is_imm[inst.a.to_u64()])
+                    if dr >= 0 && dr <= 10 && a_reg && ra.vreg_is_imm[inst.b.to_u64()] {
+                        if dr != ar { emit_mov_gpr_gpr(mut code, dr, ar) }
+                        emit_shift_gpr_imm(mut code, dr, 7, ra.vreg_imm_val[inst.b.to_u64()])
+                    } else {
+                        load_vreg_rax(mut code, ra, inst.a)
+                        if ra.vreg_is_imm[inst.b.to_u64()] {
+                            code.push_bytes([0x48u8, 0xc1, 0xf8, (ra.vreg_imm_val[inst.b.to_u64()] & 63).to_u8()])
+                        } else {
+                            load_vreg_rcx(mut code, ra, inst.b)
+                            code.push_bytes([0x48u8, 0xd3, 0xf8])
+                        }
+                        store_rax_vreg(mut code, ra, inst.dst)
+                    }
+                },
+                IR_AND => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    if ra.vreg_is_imm[inst.b.to_u64()] { emit_alu_rax_imm(mut code, 4, ra.vreg_imm_val[inst.b.to_u64()]) }
+                    else {
+                        let br = ra.vreg_reg[inst.b.to_u64()]
+                        if br >= 0 && br <= 10 { emit_alu_rax_gpr(mut code, 0x23, br) }
+                        else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x21, 0xc8]) }
+                    }
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_OR => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    if ra.vreg_is_imm[inst.b.to_u64()] { emit_alu_rax_imm(mut code, 1, ra.vreg_imm_val[inst.b.to_u64()]) }
+                    else {
+                        let br = ra.vreg_reg[inst.b.to_u64()]
+                        if br >= 0 && br <= 10 { emit_alu_rax_gpr(mut code, 0x0b, br) }
+                        else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x09, 0xc8]) }
+                    }
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_XOR => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    if ra.vreg_is_imm[inst.b.to_u64()] { emit_alu_rax_imm(mut code, 6, ra.vreg_imm_val[inst.b.to_u64()]) }
+                    else {
+                        let br = ra.vreg_reg[inst.b.to_u64()]
+                        if br >= 0 && br <= 10 { emit_alu_rax_gpr(mut code, 0x33, br) }
+                        else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x31, 0xc8]) }
+                    }
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_NEG => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0x48u8, 0xf7, 0xd8])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_BITNOT => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0x48u8, 0xf7, 0xd0])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_CMP_EQ | IR_CMP_NE | IR_CMP_LT | IR_CMP_LE | IR_CMP_GT | IR_CMP_GE => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    if ra.vreg_is_imm[inst.b.to_u64()] { emit_alu_rax_imm(mut code, 7, ra.vreg_imm_val[inst.b.to_u64()]) }
+                    else {
+                        let br = ra.vreg_reg[inst.b.to_u64()]
+                        if br >= 0 && br <= 10 { emit_alu_rax_gpr(mut code, 0x3b, br) }
+                        else { load_vreg_rcx(mut code, ra, inst.b); code.push_bytes([0x48u8, 0x39, 0xc8]) }
+                    }
+                    let cc: u8 = match inst.op {
+                        IR_CMP_EQ => 0x94, IR_CMP_NE => 0x95,
+                        IR_CMP_LT => 0x9c, IR_CMP_LE => 0x9e,
+                        IR_CMP_GT => 0x9f, _ => 0x9d
+                    }
+                    code.push_bytes([0x0fu8, cc, 0xc0, 0x48, 0x0f, 0xb6, 0xc0])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_FADD | IR_FSUB | IR_FMUL | IR_FDIV => {
+                    load_vreg_xmm0(mut code, ra, inst.a)
+                    let opb: u8 = match inst.op { IR_FADD => 0x58, IR_FSUB => 0x5c, IR_FMUL => 0x59, _ => 0x5e }
+                    let brx = ra.vreg_reg[inst.b.to_u64()]
+                    if brx >= 20 { emit_sse_xmm0_xmm(mut code, opb, xmm_hw(brx)) }
+                    else { load_vreg_xmm1(mut code, ra, inst.b); code.push_bytes([0xf2u8, 0x0f, opb, 0xc1]) }
+                    store_xmm0_vreg(mut code, ra, inst.dst)
+                },
+                IR_FNEG => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0x48u8, 0xb9, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x48, 0x31, 0xc8])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_FCMP_EQ | IR_FCMP_LT | IR_FCMP_LE => {
+                    load_vreg_xmm0(mut code, ra, inst.a)
+                    let brx = ra.vreg_reg[inst.b.to_u64()]
+                    if brx >= 20 { emit_ucomisd_xmm0_xmm(mut code, xmm_hw(brx)) }
+                    else { load_vreg_xmm1(mut code, ra, inst.b); code.push_bytes([0x66u8, 0x0f, 0x2e, 0xc1]) }
+                    if inst.op == IR_FCMP_EQ {
+                        code.push_bytes([0x0fu8, 0x94, 0xc0, 0x0f, 0x9b, 0xc1, 0x20, 0xc8, 0x48, 0x0f, 0xb6, 0xc0])
+                    } else if inst.op == IR_FCMP_LT {
+                        code.push_bytes([0x0fu8, 0x92, 0xc0, 0x0f, 0x9b, 0xc1, 0x20, 0xc8, 0x48, 0x0f, 0xb6, 0xc0])
+                    } else {
+                        code.push_bytes([0x0fu8, 0x96, 0xc0, 0x0f, 0x9b, 0xc1, 0x20, 0xc8, 0x48, 0x0f, 0xb6, 0xc0])
+                    }
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_I2F => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0xf2u8, 0x48, 0x0f, 0x2a, 0xc0])
+                    store_xmm0_vreg(mut code, ra, inst.dst)
+                },
+                IR_F2I => {
+                    load_vreg_xmm0(mut code, ra, inst.a)
+                    code.push_bytes([0xf2u8, 0x48, 0x0f, 0x2c, 0xc0])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_BITCAST | IR_CAST => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_CTZ => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0x48u8, 0xb9, 64, 0, 0, 0, 0, 0, 0, 0])
+                    code.push_bytes([0x48u8, 0x0f, 0xbc, 0xc0])
+                    code.push_bytes([0x48u8, 0x0f, 0x44, 0xc1])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_SELECT => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0x48u8, 0x85, 0xc0])
+                    load_vreg_rax(mut code, ra, inst.b)
+                    load_vreg_rcx(mut code, ra, inst.imm.to_u32())
+                    code.push_bytes([0x48u8, 0x0f, 0x44, 0xc1])
+                    store_rax_vreg(mut code, ra, inst.dst)
+                },
+                IR_CALL => {
+                    if is_win64 {
+                        let win_stack: u8 = if inst.args.len() > 4 { 48u8 } else { 32u8 }
+                        code.push_bytes([0x48u8, 0x83, 0xec, win_stack])
+                        let ai = inst.args.len()
+                        while ai > 0 {
+                            ai -= 1
+                            let av = inst.args[ai]
+                            if ai >= 4 && ai < 6 {
+                                load_vreg_rax(mut code, ra, av)
+                                let soff: u8 = (32 + (ai - 4) * 8).to_u8()
+                                code.push_bytes([0x48u8, 0x89, 0x44, 0x24, soff])
+                            } else if ai < 4 {
+                                let ar = ra.vreg_reg[av.to_u64()]
+                                if ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[av.to_u64()] && ra.vreg_is_imm[av.to_u64()]) {
+                                    emit_gpr_to_argreg(mut code, ai.to_u32(), ar, true)
+                                } else {
+                                    load_vreg_rax(mut code, ra, av)
+                                    emit_rax_to_argreg(mut code, ai.to_u32(), true)
+                                }
+                            }
+                        }
+                        code.push_byte(0xe8)
+                        let rel_at = code.view_of().len()
+                        wr32(mut code, 0)
+                        relocs.push(RelocRec { at: rel_at, sym_name: inst.callee.clone(), is_call: true })
+                        code.push_bytes([0x48u8, 0x83, 0xc4, win_stack])
+                        store_rax_vreg(mut code, ra, inst.dst)
+                    } else {
+                        let ai = inst.args.len()
+                        while ai > 0 {
+                            ai -= 1
+                            if ai < 6 {
+                                let av = inst.args[ai]
+                                let ar = ra.vreg_reg[av.to_u64()]
+                                if ar >= 0 && ar <= 10 && !(ra.vreg_skip_emit[av.to_u64()] && ra.vreg_is_imm[av.to_u64()]) {
+                                    emit_gpr_to_argreg(mut code, ai.to_u32(), ar, false)
+                                } else {
+                                    load_vreg_rax(mut code, ra, av)
+                                    emit_rax_to_argreg(mut code, ai.to_u32(), false)
+                                }
+                            }
+                        }
+                        code.push_byte(0xe8)
+                        let rel_at = code.view_of().len()
+                        wr32(mut code, 0)
+                        relocs.push(RelocRec { at: rel_at, sym_name: inst.callee.clone(), is_call: true })
+                        store_rax_vreg(mut code, ra, inst.dst)
+                    }
+                },
+                IR_BR => {
+                    if inst.a != next_bb_id || bi + 1 >= nblocks {
+                        code.push_byte(0xe9)
+                        let at = code.view_of().len()
+                        wr32(mut code, 0)
+                        patches.push(Patch32 { at: at, target_bb: inst.a })
+                    }
+                },
+                IR_BR_COND => {
+                    load_vreg_rax(mut code, ra, inst.a)
+                    code.push_bytes([0x48u8, 0x85, 0xc0, 0x0f, 0x85])
+                    let at_t = code.view_of().len()
+                    wr32(mut code, 0)
+                    patches.push(Patch32 { at: at_t, target_bb: inst.b })
+                    let fbb = inst.imm.to_u32()
+                    if fbb != next_bb_id || bi + 1 >= nblocks {
+                        code.push_byte(0xe9)
+                        let at_f = code.view_of().len()
+                        wr32(mut code, 0)
+                        patches.push(Patch32 { at: at_f, target_bb: fbb })
+                    }
+                },
+                IR_RET => {
+                    if inst.a != std.u32.MAX {
+                        if f.ret_ty == TY_F32.to_u32() || f.ret_ty == TY_F64.to_u32() {
+                            load_vreg_xmm0(mut code, ra, inst.a)
+                        } else {
+                            load_vreg_rax(mut code, ra, inst.a)
+                        }
+                    }
+                    emit_epilogue(mut code, ra)
+                },
+                _ => {}
+            }
+            pos += 1
+            ii += 1
+        }
+    }
+
+    for pt in patches {
+        let target = bb_offs[pt.target_bb.to_u64()]
+        let disp = (target.to_i64() - (pt.at + 4).to_i64()).to_u32()
+        code.set(pt.at,     (disp & 255).to_u8())
+        code.set(pt.at + 1, ((disp >> 8) & 255).to_u8())
+        code.set(pt.at + 2, ((disp >> 16) & 255).to_u8())
+        code.set(pt.at + 3, ((disp >> 24) & 255).to_u8())
+    }
+    let end_off = code.view_of().len()
+    FuncSym { name: f.name.clone(), offset: start_off, size: end_off - start_off }
+}
+
+// Emit ELF64 ET_REL (x86_64 Linux)
+priv fn emit_sh(mut o: std.bytes.Bytes, name: u32, ty: u32, flags: u64, off: u64, sz: u64, link: u32, info: u32, al: u64, es: u64) {
+    wr32(mut o, name); wr32(mut o, ty); wr64(mut o, flags); wr64(mut o, 0)
+    wr64(mut o, off); wr64(mut o, sz); wr32(mut o, link); wr32(mut o, info)
+    wr64(mut o, al); wr64(mut o, es)
+}
+
+pub fn codegen_linux_elf64(m: IRModule) -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.with_capacity(4096)
+    let relocs: Vec<RelocRec> = Vec.new()
+    let fsyms: Vec<FuncSym> = Vec.new()
+    for f in m.funcs { fsyms.push(emit_function_x64(mut code, mut relocs, f, false)) }
+
+    let strtab = std.bytes.Bytes.new()
+    strtab.push_byte(0)
+    let f_strx: Vec<u32> = Vec.new()
+    for fs in fsyms {
+        f_strx.push(strtab.view_of().len().to_u32())
+        strtab.push_str(fs.name); strtab.push_byte(0)
+    }
+
+    let rodata = std.bytes.Bytes.new()
+    let data = std.bytes.Bytes.new()
+    let bss_sz: u64 = 0
+    let g_strx: Vec<u32> = Vec.new()
+    let g_sec: Vec<u16> = Vec.new()
+    let g_off: Vec<u64> = Vec.new()
+    for g in m.globals {
+        g_strx.push(strtab.view_of().len().to_u32())
+        strtab.push_str(g.name); strtab.push_byte(0)
+        if g.is_bss && g.init_val == 0 {
+            bss_sz = (bss_sz + 7) & ~7u64
+            g_sec.push(4); g_off.push(bss_sz); bss_sz += g.size
+        } else if g.is_rodata {
+            pad_align(mut rodata, 8)
+            g_sec.push(2); g_off.push(rodata.view_of().len()); wr64(mut rodata, g.init_val)
+        } else {
+            pad_align(mut data, 8)
+            g_sec.push(3); g_off.push(data.view_of().len()); wr64(mut data, g.init_val)
+        }
+    }
+
+    let ext_names: Vec<str> = Vec.new()
+    let ext_strx: Vec<u32> = Vec.new()
+    for r in relocs {
+        let known = false
+        for fs in fsyms { if fs.name == r.sym_name { known = true; break } }
+        for en in ext_names { if en == r.sym_name { known = true; break } }
+        if !known {
+            ext_strx.push(strtab.view_of().len().to_u32())
+            strtab.push_str(r.sym_name); strtab.push_byte(0)
+            ext_names.push(r.sym_name.clone())
+        }
+    }
+
+    let shstr = std.bytes.Bytes.new()
+    shstr.push_byte(0)
+    let n_text   = shstr.view_of().len().to_u32(); shstr.push_str(".text"); shstr.push_byte(0)
+    let n_rodata = shstr.view_of().len().to_u32(); shstr.push_str(".rodata"); shstr.push_byte(0)
+    let n_data   = shstr.view_of().len().to_u32(); shstr.push_str(".data"); shstr.push_byte(0)
+    let n_bss    = shstr.view_of().len().to_u32(); shstr.push_str(".bss"); shstr.push_byte(0)
+    let n_rela   = shstr.view_of().len().to_u32(); shstr.push_str(".rela.text"); shstr.push_byte(0)
+    let n_sym    = shstr.view_of().len().to_u32(); shstr.push_str(".symtab"); shstr.push_byte(0)
+    let n_str    = shstr.view_of().len().to_u32(); shstr.push_str(".strtab"); shstr.push_byte(0)
+    let n_gnu    = shstr.view_of().len().to_u32(); shstr.push_str(".note.GNU-stack"); shstr.push_byte(0)
+    let n_shst   = shstr.view_of().len().to_u32(); shstr.push_str(".shstrtab"); shstr.push_byte(0)
+
+    let text_off: u64 = 64
+    let ro_off   = (text_off + code.view_of().len() + 7) & ~7u64
+    let data_off = (ro_off + rodata.view_of().len() + 7) & ~7u64
+    let rela_off = (data_off + data.view_of().len() + 7) & ~7u64
+    let rela_sz  = 24 * relocs.len()
+    let sym_off  = rela_off + rela_sz
+    let total_syms = 5 + fsyms.len() + m.globals.len() + ext_names.len()
+    let sym_sz   = 24 * total_syms
+    let str_off  = sym_off + sym_sz
+    let shstr_off = str_off + strtab.view_of().len()
+    let sh_off   = (shstr_off + shstr.view_of().len() + 7) & ~7u64
+
+    let o = std.bytes.Bytes.with_capacity(sh_off + 640)
+    o.push_bytes([127u8, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    wr16(mut o, 1); wr16(mut o, 62); wr32(mut o, 1)
+    wr64(mut o, 0); wr64(mut o, 0); wr64(mut o, sh_off)
+    wr32(mut o, 0); wr16(mut o, 64); wr16(mut o, 0); wr16(mut o, 0)
+    wr16(mut o, 64); wr16(mut o, 10); wr16(mut o, 9)
+
+    o.push_bytes(code.view_of()); pad_align(mut o, 8)
+    o.push_bytes(rodata.view_of()); pad_align(mut o, 8)
+    o.push_bytes(data.view_of()); pad_align(mut o, 8)
+
+    for r in relocs {
+        let sym_idx: u64 = 0
+        for fi in 0..fsyms.len() { if fsyms[fi].name == r.sym_name { sym_idx = 5 + fi; break } }
+        if sym_idx == 0 {
+            for ei in 0..ext_names.len() {
+                if ext_names[ei] == r.sym_name { sym_idx = 5 + fsyms.len() + m.globals.len() + ei; break }
+            }
+        }
+        wr64(mut o, r.at)
+        wr64(mut o, (sym_idx << 32) | 4)
+        wr64(mut o, 0xfffffffffffffffcu64)
+    }
+
+    wr32(mut o, 0); o.push_byte(0); o.push_byte(0); wr16(mut o, 0); wr64(mut o, 0); wr64(mut o, 0)
+    for sec_i in 1u16..5u16 {
+        wr32(mut o, 0); o.push_byte(3); o.push_byte(0); wr16(mut o, sec_i); wr64(mut o, 0); wr64(mut o, 0)
+    }
+    for fi in 0..fsyms.len() {
+        wr32(mut o, f_strx[fi]); o.push_byte(18); o.push_byte(0); wr16(mut o, 1)
+        wr64(mut o, fsyms[fi].offset); wr64(mut o, fsyms[fi].size)
+    }
+    for gi in 0..m.globals.len() {
+        wr32(mut o, g_strx[gi]); o.push_byte(17); o.push_byte(0); wr16(mut o, g_sec[gi])
+        wr64(mut o, g_off[gi]); wr64(mut o, m.globals[gi].size)
+    }
+    for ei in 0..ext_names.len() {
+        wr32(mut o, ext_strx[ei]); o.push_byte(18); o.push_byte(0); wr16(mut o, 0)
+        wr64(mut o, 0); wr64(mut o, 0)
+    }
+
+    o.push_bytes(strtab.view_of())
+    o.push_bytes(shstr.view_of())
+    pad_align(mut o, 8)
+
+    emit_sh(mut o, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    emit_sh(mut o, n_text,   1, 6, text_off, code.view_of().len(), 0, 0, 16, 0)
+    emit_sh(mut o, n_rodata, 1, 2, ro_off, rodata.view_of().len(), 0, 0, 8, 0)
+    emit_sh(mut o, n_data,   1, 3, data_off, data.view_of().len(), 0, 0, 8, 0)
+    emit_sh(mut o, n_bss,    8, 3, data_off + data.view_of().len(), bss_sz, 0, 0, 8, 0)
+    emit_sh(mut o, n_rela,   4, 0, rela_off, rela_sz, 6, 1, 8, 24)
+    emit_sh(mut o, n_sym,    2, 0, sym_off, sym_sz, 7, 5, 8, 24)
+    emit_sh(mut o, n_str,    3, 0, str_off, strtab.view_of().len(), 0, 0, 1, 0)
+    emit_sh(mut o, n_gnu,    1, 0, shstr_off, 0, 0, 0, 1, 0)
+    emit_sh(mut o, n_shst,   3, 0, shstr_off, shstr.view_of().len(), 0, 0, 1, 0)
+    o
+}
+
+// Native Blood Linux x86_64 ELF64 Executable Linker (ET_EXEC, zero cc/ld required)
+pub fn codegen_linux_elf64_exec(m: IRModule) -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.with_capacity(4096)
+    let relocs: Vec<RelocRec> = Vec.new()
+    let fsyms: Vec<FuncSym> = Vec.new()
+
+    code.push_bytes([0x48u8, 0x31, 0xed, 0xe8, 0, 0, 0, 0, 0x89, 0xc7, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05, 0x0f, 0x0b])
+    relocs.push(RelocRec { at: 4, sym_name: "main", is_call: true })
+
+    for f in m.funcs { fsyms.push(emit_function_x64(mut code, mut relocs, f, false)) }
+
+    for r in relocs {
+        let target: u64 = 0
+        for fs in fsyms {
+            if fs.name == r.sym_name { target = fs.offset; break }
+        }
+        let disp = (target.to_i64() - (r.at + 4).to_i64()).to_u32()
+        code.set(r.at,     (disp & 255).to_u8())
+        code.set(r.at + 1, ((disp >> 8) & 255).to_u8())
+        code.set(r.at + 2, ((disp >> 16) & 255).to_u8())
+        code.set(r.at + 3, ((disp >> 24) & 255).to_u8())
+    }
+
+    let text_voff: u64 = 4096
+    let total_sz: u64 = text_voff + code.view_of().len()
+    let o = std.bytes.Bytes.with_capacity(total_sz)
+
+    o.push_bytes([127u8, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    wr16(mut o, 2); wr16(mut o, 62); wr32(mut o, 1)
+    wr64(mut o, 0x401000u64); wr64(mut o, 64); wr64(mut o, 0)
+    wr32(mut o, 0); wr16(mut o, 64); wr16(mut o, 56); wr16(mut o, 1)
+    wr16(mut o, 0); wr16(mut o, 0); wr16(mut o, 0)
+
+    wr32(mut o, 1); wr32(mut o, 5); wr64(mut o, 0)
+    wr64(mut o, 0x400000u64); wr64(mut o, 0x400000u64)
+    wr64(mut o, total_sz); wr64(mut o, total_sz); wr64(mut o, 0x1000u64)
+
+    while o.view_of().len() < text_voff { o.push_byte(0) }
+    o.push_bytes(code.view_of())
+    o
+}
+
+priv fn wr_fixed_str(mut o: std.bytes.Bytes, s: str, width: u64) {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    let v = b.view_of()
+    let i: u64 = 0
+    while i < width {
+        if i < v.len() { o.push_byte(v[i]) } else { o.push_byte(0) }
+        i += 1
+    }
+}
+
+// Emit macOS x86_64 Mach-O MH_OBJECT (.o) — System V AMD64 ABI with leading '_' Darwin symbols
+pub fn codegen_macos_macho_obj(m: IRModule) -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.with_capacity(4096)
+    let relocs: Vec<RelocRec> = Vec.new()
+    let fsyms: Vec<FuncSym> = Vec.new()
+    for f in m.funcs { fsyms.push(emit_function_x64(mut code, mut relocs, f, false)) }
+
+    let ext_names: Vec<str> = Vec.new()
+    for r in relocs {
+        let known = false
+        for fs in fsyms { if fs.name == r.sym_name { known = true; break } }
+        for en in ext_names { if en == r.sym_name { known = true; break } }
+        if !known { ext_names.push(r.sym_name.clone()) }
+    }
+
+    let strtab = std.bytes.Bytes.new()
+    strtab.push_byte(0)
+    let f_strx: Vec<u32> = Vec.new()
+    for fs in fsyms {
+        f_strx.push(strtab.view_of().len().to_u32())
+        strtab.push_byte(95) // '_'
+        strtab.push_str(fs.name)
+        strtab.push_byte(0)
+    }
+    let ext_strx: Vec<u32> = Vec.new()
+    for en in ext_names {
+        ext_strx.push(strtab.view_of().len().to_u32())
+        strtab.push_byte(95) // '_'
+        strtab.push_str(en)
+        strtab.push_byte(0)
+    }
+    while strtab.view_of().len() % 4 != 0 { strtab.push_byte(0) }
+
+    // Layout: mach_header_64 (32) + LC_SEGMENT_64 (72 + 80 = 152) + LC_SYMTAB (24) = 208
+    let seg_cmdsz: u32 = 152
+    let sym_cmdsz: u32 = 24
+    let sizeofcmds: u32 = seg_cmdsz + sym_cmdsz
+    let text_off: u32 = (32 + sizeofcmds + 15) & ~15u32
+    let text_sz: u64 = code.view_of().len()
+    let reloc_off: u32 = ((text_off.to_u64() + text_sz + 7) & ~7u64).to_u32()
+    let nreloc: u32 = relocs.len().to_u32()
+    let sym_off: u32 = reloc_off + nreloc * 8
+    let nsyms: u32 = (fsyms.len() + ext_names.len()).to_u32()
+    let str_off: u32 = sym_off + nsyms * 16
+    let str_sz: u32 = strtab.view_of().len().to_u32()
+
+    let o = std.bytes.Bytes.with_capacity(str_off.to_u64() + str_sz.to_u64() + 64)
+    // mach_header_64
+    wr32(mut o, 0xfeedfacfu32) // MH_MAGIC_64
+    wr32(mut o, 0x01000007u32) // CPU_TYPE_X86_64
+    wr32(mut o, 3u32)          // CPU_SUBTYPE_X86_64_ALL
+    wr32(mut o, 1u32)          // MH_OBJECT
+    wr32(mut o, 2u32)          // ncmds
+    wr32(mut o, sizeofcmds)
+    wr32(mut o, 0x00002000u32) // MH_SUBSECTIONS_VIA_SYMBOLS
+    wr32(mut o, 0u32)          // reserved
+
+    // LC_SEGMENT_64 (0x19)
+    wr32(mut o, 0x19u32)
+    wr32(mut o, seg_cmdsz)
+    wr_fixed_str(mut o, "", 16)
+    wr64(mut o, 0u64)          // vmaddr
+    wr64(mut o, text_sz)       // vmsize
+    wr64(mut o, text_off.to_u64()) // fileoff
+    wr64(mut o, text_sz)       // filesize
+    wr32(mut o, 7u32)          // maxprot (RWX)
+    wr32(mut o, 7u32)          // initprot
+    wr32(mut o, 1u32)          // nsects
+    wr32(mut o, 0u32)          // flags
+
+    // section_64: __TEXT,__text
+    wr_fixed_str(mut o, "__text", 16)
+    wr_fixed_str(mut o, "__TEXT", 16)
+    wr64(mut o, 0u64)          // addr
+    wr64(mut o, text_sz)       // size
+    wr32(mut o, text_off)      // offset
+    wr32(mut o, 4u32)          // align (2^4 = 16)
+    wr32(mut o, if nreloc > 0 { reloc_off } else { 0u32 })
+    wr32(mut o, nreloc)
+    wr32(mut o, 0x80000400u32) // S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
+    wr32(mut o, 0u32); wr32(mut o, 0u32); wr32(mut o, 0u32)
+
+    // LC_SYMTAB (0x02)
+    wr32(mut o, 0x02u32)
+    wr32(mut o, sym_cmdsz)
+    wr32(mut o, sym_off)
+    wr32(mut o, nsyms)
+    wr32(mut o, str_off)
+    wr32(mut o, str_sz)
+
+    while o.view_of().len() < text_off.to_u64() { o.push_byte(0) }
+    o.push_bytes(code.view_of())
+    while o.view_of().len() < reloc_off.to_u64() { o.push_byte(0) }
+
+    // Mach-O relocation_info (8 bytes each): r_address (i32), bitfield (symnum:24 | pcrel:1 | len:2 | ext:1 | type:4)
+    for r in relocs {
+        let sym_idx: u32 = 0
+        for fi in 0..fsyms.len() { if fsyms[fi].name == r.sym_name { sym_idx = fi.to_u32(); break } }
+        for ei in 0..ext_names.len() { if ext_names[ei] == r.sym_name { sym_idx = (fsyms.len() + ei).to_u32(); break } }
+        wr32(mut o, r.at.to_u32())
+        // X86_64_RELOC_BRANCH (2), extern=1, length=2 (4 bytes), pcrel=1
+        let info: u32 = (sym_idx & 0x00ffffffu32) | (1u32 << 24) | (2u32 << 25) | (1u32 << 27) | (2u32 << 28)
+        wr32(mut o, info)
+    }
+
+    // nlist_64 (16 bytes each)
+    for fi in 0..fsyms.len() {
+        wr32(mut o, f_strx[fi])
+        o.push_byte(0x0fu8) // N_SECT | N_EXT
+        o.push_byte(1u8)    // section 1 (__text)
+        wr16(mut o, 0u16)
+        wr64(mut o, fsyms[fi].offset)
+    }
+    for ei in 0..ext_names.len() {
+        wr32(mut o, ext_strx[ei])
+        o.push_byte(0x01u8) // N_UNDF | N_EXT
+        o.push_byte(0u8)
+        wr16(mut o, 0u16)
+        wr64(mut o, 0u64)
+    }
+
+    o.push_bytes(strtab.view_of())
+    o
+}
+
+// Emit macOS x86_64 Mach-O MH_EXECUTE (LC_MAIN + dyld + libSystem.B.dylib)
+pub fn codegen_macos_macho_exec(m: IRModule) -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.with_capacity(4096)
+    let relocs: Vec<RelocRec> = Vec.new()
+    let fsyms: Vec<FuncSym> = Vec.new()
+    for f in m.funcs { fsyms.push(emit_function_x64(mut code, mut relocs, f, false)) }
+
+    let main_off: u64 = 0
+    for fs in fsyms { if fs.name == "main" { main_off = fs.offset; break } }
+
+    for r in relocs {
+        let target: u64 = 0
+        for fs in fsyms { if fs.name == r.sym_name { target = fs.offset; break } }
+        let disp = (target.to_i64() - (r.at + 4).to_i64()).to_u32()
+        code.set(r.at,     (disp & 255).to_u8())
+        code.set(r.at + 1, ((disp >> 8) & 255).to_u8())
+        code.set(r.at + 2, ((disp >> 16) & 255).to_u8())
+        code.set(r.at + 3, ((disp >> 24) & 255).to_u8())
+    }
+
+    let text_foff: u64 = 4096
+    let text_sz: u64 = code.view_of().len()
+    let text_seg_sz: u64 = (text_foff + text_sz + 4095) & ~4095u64
+    let linkedit_off: u64 = text_seg_sz
+
+    // Load commands:
+    // 1. __PAGEZERO (72)
+    // 2. __TEXT + __text (72 + 80 = 152)
+    // 3. __LINKEDIT (72)
+    // 4. LC_LOAD_DYLINKER /usr/lib/dyld (32)
+    // 5. LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib (56)
+    // 6. LC_BUILD_VERSION macOS 12.0 (24)
+    // 7. LC_MAIN (24)
+    let sizeofcmds: u32 = 72 + 152 + 72 + 32 + 56 + 24 + 24
+    let o = std.bytes.Bytes.with_capacity(linkedit_off + 64)
+
+    // mach_header_64
+    wr32(mut o, 0xfeedfacfu32) // MH_MAGIC_64
+    wr32(mut o, 0x01000007u32) // CPU_TYPE_X86_64
+    wr32(mut o, 3u32)          // CPU_SUBTYPE_X86_64_ALL
+    wr32(mut o, 2u32)          // MH_EXECUTE
+    wr32(mut o, 7u32)          // ncmds
+    wr32(mut o, sizeofcmds)
+    wr32(mut o, 0x00200085u32) // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+    wr32(mut o, 0u32)
+
+    // 1. __PAGEZERO
+    wr32(mut o, 0x19u32); wr32(mut o, 72u32)
+    wr_fixed_str(mut o, "__PAGEZERO", 16)
+    wr64(mut o, 0u64); wr64(mut o, 0x100000000u64)
+    wr64(mut o, 0u64); wr64(mut o, 0u64)
+    wr32(mut o, 0u32); wr32(mut o, 0u32); wr32(mut o, 0u32); wr32(mut o, 0u32)
+
+    // 2. __TEXT + __text
+    wr32(mut o, 0x19u32); wr32(mut o, 152u32)
+    wr_fixed_str(mut o, "__TEXT", 16)
+    wr64(mut o, 0x100000000u64); wr64(mut o, text_seg_sz)
+    wr64(mut o, 0u64); wr64(mut o, text_seg_sz)
+    wr32(mut o, 5u32); wr32(mut o, 5u32); wr32(mut o, 1u32); wr32(mut o, 0u32)
+    wr_fixed_str(mut o, "__text", 16)
+    wr_fixed_str(mut o, "__TEXT", 16)
+    wr64(mut o, 0x100000000u64 + text_foff); wr64(mut o, text_sz)
+    wr32(mut o, text_foff.to_u32()); wr32(mut o, 4u32)
+    wr32(mut o, 0u32); wr32(mut o, 0u32)
+    wr32(mut o, 0x80000400u32)
+    wr32(mut o, 0u32); wr32(mut o, 0u32); wr32(mut o, 0u32)
+
+    // 3. __LINKEDIT
+    wr32(mut o, 0x19u32); wr32(mut o, 72u32)
+    wr_fixed_str(mut o, "__LINKEDIT", 16)
+    wr64(mut o, 0x100000000u64 + text_seg_sz); wr64(mut o, 4096u64)
+    wr64(mut o, linkedit_off); wr64(mut o, 0u64)
+    wr32(mut o, 1u32); wr32(mut o, 1u32); wr32(mut o, 0u32); wr32(mut o, 0u32)
+
+    // 4. LC_LOAD_DYLINKER (0x0E)
+    wr32(mut o, 0x0eu32); wr32(mut o, 32u32); wr32(mut o, 12u32)
+    wr_fixed_str(mut o, "/usr/lib/dyld", 20)
+
+    // 5. LC_LOAD_DYLIB (0x0C)
+    wr32(mut o, 0x0cu32); wr32(mut o, 56u32); wr32(mut o, 24u32)
+    wr32(mut o, 2u32); wr32(mut o, 0x051f0000u32); wr32(mut o, 0x00010000u32)
+    wr_fixed_str(mut o, "/usr/lib/libSystem.B.dylib", 32)
+
+    // 6. LC_BUILD_VERSION (0x32): platform=1 (MACOS), minos=12.0.0, sdk=12.0.0
+    wr32(mut o, 0x32u32); wr32(mut o, 24u32)
+    wr32(mut o, 1u32); wr32(mut o, 0x000c0000u32); wr32(mut o, 0x000c0000u32); wr32(mut o, 0u32)
+
+    // 7. LC_MAIN (0x80000028)
+    wr32(mut o, 0x80000028u32); wr32(mut o, 24u32)
+    wr64(mut o, text_foff + main_off); wr64(mut o, 0u64)
+
+    while o.view_of().len() < text_foff { o.push_byte(0) }
+    o.push_bytes(code.view_of())
+    while o.view_of().len() < text_seg_sz { o.push_byte(0) }
+    o
+}
+
+// Emit Windows x86_64 COFF Object (.obj) — Microsoft x64 ABI (Win64)
+pub fn codegen_windows_coff_obj(m: IRModule) -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.with_capacity(4096)
+    let relocs: Vec<RelocRec> = Vec.new()
+    let fsyms: Vec<FuncSym> = Vec.new()
+    for f in m.funcs { fsyms.push(emit_function_x64(mut code, mut relocs, f, true)) }
+
+    let ext_names: Vec<str> = Vec.new()
+    for r in relocs {
+        let known = false
+        for fs in fsyms { if fs.name == r.sym_name { known = true; break } }
+        for en in ext_names { if en == r.sym_name { known = true; break } }
+        if !known { ext_names.push(r.sym_name.clone()) }
+    }
+
+    // COFF string table starts with 4-byte total size (including the 4-byte length field)
+    let strtab = std.bytes.Bytes.new()
+    wr32(mut strtab, 4u32)
+    let f_strx: Vec<u32> = Vec.new()
+    for fs in fsyms {
+        if fs.name.len() > 8 {
+            f_strx.push(strtab.view_of().len().to_u32())
+            strtab.push_str(fs.name); strtab.push_byte(0)
+        } else {
+            f_strx.push(0u32)
+        }
+    }
+    let ext_strx: Vec<u32> = Vec.new()
+    for en in ext_names {
+        if en.len() > 8 {
+            ext_strx.push(strtab.view_of().len().to_u32())
+            strtab.push_str(en); strtab.push_byte(0)
+        } else {
+            ext_strx.push(0u32)
+        }
+    }
+    let strtab_sz = strtab.view_of().len().to_u32()
+    strtab.set(0, (strtab_sz & 255).to_u8())
+    strtab.set(1, ((strtab_sz >> 8) & 255).to_u8())
+    strtab.set(2, ((strtab_sz >> 16) & 255).to_u8())
+    strtab.set(3, ((strtab_sz >> 24) & 255).to_u8())
+
+    // COFF File Header (20) + 1 Section Header (.text, 40) = 60 -> pad to 64
+    let text_off: u32 = 64
+    let text_sz: u32 = code.view_of().len().to_u32()
+    let reloc_off: u32 = (text_off + text_sz + 3) & ~3u32
+    let nreloc: u16 = relocs.len().to_u16()
+    let sym_off: u32 = reloc_off + relocs.len().to_u32() * 10
+    let nsyms: u32 = (fsyms.len() + ext_names.len()).to_u32()
+
+    let o = std.bytes.Bytes.with_capacity(sym_off.to_u64() + nsyms.to_u64() * 18 + strtab_sz.to_u64())
+    // COFF File Header
+    wr16(mut o, 0x8664u16) // IMAGE_FILE_MACHINE_AMD64
+    wr16(mut o, 1u16)      // NumberOfSections
+    wr32(mut o, 0u32)      // TimeDateStamp
+    wr32(mut o, sym_off)   // PointerToSymbolTable
+    wr32(mut o, nsyms)     // NumberOfSymbols
+    wr16(mut o, 0u16)      // SizeOfOptionalHeader
+    wr16(mut o, 0u16)      // Characteristics
+
+    // Section Header: .text
+    wr_fixed_str(mut o, ".text", 8)
+    wr32(mut o, 0u32)      // VirtualSize (0 for COFF obj)
+    wr32(mut o, 0u32)      // VirtualAddress
+    wr32(mut o, text_sz)   // SizeOfRawData
+    wr32(mut o, text_off)  // PointerToRawData
+    wr32(mut o, if nreloc > 0 { reloc_off } else { 0u32 })
+    wr32(mut o, 0u32)      // PointerToLinenumbers
+    wr16(mut o, nreloc)    // NumberOfRelocations
+    wr16(mut o, 0u16)      // NumberOfLinenumbers
+    wr32(mut o, 0x60500020u32) // CNT_CODE | ALIGN_16BYTES | MEM_EXECUTE | MEM_READ
+
+    while o.view_of().len() < text_off.to_u64() { o.push_byte(0) }
+    o.push_bytes(code.view_of())
+    while o.view_of().len() < reloc_off.to_u64() { o.push_byte(0) }
+
+    // COFF Relocations (10 bytes each): VirtualAddress (u32), SymbolTableIndex (u32), Type (u16)
+    for r in relocs {
+        let sym_idx: u32 = 0
+        for fi in 0..fsyms.len() { if fsyms[fi].name == r.sym_name { sym_idx = fi.to_u32(); break } }
+        for ei in 0..ext_names.len() { if ext_names[ei] == r.sym_name { sym_idx = (fsyms.len() + ei).to_u32(); break } }
+        wr32(mut o, r.at.to_u32())
+        wr32(mut o, sym_idx)
+        wr16(mut o, 0x0004u16) // IMAGE_REL_AMD64_REL32
+    }
+
+    // COFF Symbol Table (18 bytes each)
+    for fi in 0..fsyms.len() {
+        if f_strx[fi] == 0 {
+            wr_fixed_str(mut o, fsyms[fi].name, 8)
+        } else {
+            wr32(mut o, 0u32); wr32(mut o, f_strx[fi])
+        }
+        wr32(mut o, fsyms[fi].offset.to_u32())
+        wr16(mut o, 1u16)      // SectionNumber (.text = 1)
+        wr16(mut o, 0x0020u16) // DT_FUNCTION
+        o.push_byte(2u8)       // IMAGE_SYM_CLASS_EXTERNAL
+        o.push_byte(0u8)       // NumberOfAuxSymbols
+    }
+    for ei in 0..ext_names.len() {
+        if ext_strx[ei] == 0 {
+            wr_fixed_str(mut o, ext_names[ei], 8)
+        } else {
+            wr32(mut o, 0u32); wr32(mut o, ext_strx[ei])
+        }
+        wr32(mut o, 0u32)
+        wr16(mut o, 0u16)      // IMAGE_SYM_UNDEFINED
+        wr16(mut o, 0x0020u16)
+        o.push_byte(2u8)
+        o.push_byte(0u8)
+    }
+
+    o.push_bytes(strtab.view_of())
+    o
+}
+
+// Emit Windows x86_64 PE32+ Executable (.exe) — Microsoft x64 ABI + KERNEL32.dll ExitProcess IAT
+pub fn codegen_windows_pe64_exec(m: IRModule) -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.with_capacity(4096)
+    let relocs: Vec<RelocRec> = Vec.new()
+    let fsyms: Vec<FuncSym> = Vec.new()
+
+    // _start at RVA 0x1000:
+    //   sub rsp, 40             ; 48 83 ec 28 (32-byte Win64 shadow space + 16B stack alignment)
+    //   call main               ; e8 <rel32 at offset 5>
+    //   mov ecx, eax            ; 89 c1
+    //   call [rip + iat_disp32] ; ff 15 <disp32 at offset 13>
+    //   ud2                     ; 0f 0b
+    code.push_bytes([0x48u8, 0x83, 0xec, 0x28, 0xe8, 0, 0, 0, 0, 0x89, 0xc1, 0xff, 0x15, 0, 0, 0, 0, 0x0f, 0x0b])
+    relocs.push(RelocRec { at: 5, sym_name: "main", is_call: true })
+
+    for f in m.funcs { fsyms.push(emit_function_x64(mut code, mut relocs, f, true)) }
+
+    for r in relocs {
+        let target: u64 = 0
+        for fs in fsyms { if fs.name == r.sym_name { target = fs.offset; break } }
+        let disp = (target.to_i64() - (r.at + 4).to_i64()).to_u32()
+        code.set(r.at,     (disp & 255).to_u8())
+        code.set(r.at + 1, ((disp >> 8) & 255).to_u8())
+        code.set(r.at + 2, ((disp >> 16) & 255).to_u8())
+        code.set(r.at + 3, ((disp >> 24) & 255).to_u8())
+    }
+
+    let text_rva: u32 = 0x1000
+    let text_vsz: u32 = code.view_of().len().to_u32()
+    let text_raw_sz: u32 = (text_vsz + 0x1ff) & ~0x1ffu32
+    let text_foff: u32 = 0x200
+    let text_vspan: u32 = (text_vsz + 0xfff) & ~0xfffu32
+
+    let idata_rva: u32 = text_rva + text_vspan
+    let idata_foff: u32 = text_foff + text_raw_sz
+
+    // Layout inside .idata (RVA = idata_rva):
+    //   0x00..0x28 (40B): Import Directory Table (1 entry + 1 null entry)
+    //   0x28..0x38 (16B): ILT (1 u64 RVA to Hint/Name + 1 u64 null)
+    //   0x38..0x48 (16B): IAT (1 u64 RVA to Hint/Name + 1 u64 null)
+    //   0x48..0x58 (16B): Hint/Name ("ExitProcess ", hint=0)
+    //   0x58..0x68 (16B): DLL Name ("KERNEL32.dll ")
+    let ilt_rva: u32 = idata_rva + 0x28
+    let iat_rva: u32 = idata_rva + 0x38
+    let hn_rva: u32  = idata_rva + 0x48
+    let dll_rva: u32 = idata_rva + 0x58
+    let idata_vsz: u32 = 0x68
+    let idata_raw_sz: u32 = 0x200
+    let size_of_image: u32 = idata_rva + 0x1000
+
+    // Patch ExitProcess IAT RIP-relative call at offset 13 (next RIP = text_rva + 17)
+    let iat_disp: u32 = (iat_rva.to_i64() - (text_rva + 17).to_i64()).to_u32()
+    code.set(13, (iat_disp & 255).to_u8())
+    code.set(14, ((iat_disp >> 8) & 255).to_u8())
+    code.set(15, ((iat_disp >> 16) & 255).to_u8())
+    code.set(16, ((iat_disp >> 24) & 255).to_u8())
+
+    let o = std.bytes.Bytes.with_capacity((idata_foff + idata_raw_sz).to_u64())
+    // DOS Header (0x80 bytes): 'MZ' + e_lfanew = 0x80 at offset 0x3c
+    o.push_bytes([0x4du8, 0x5a])
+    while o.view_of().len() < 0x3c { o.push_byte(0) }
+    wr32(mut o, 0x80u32)
+    while o.view_of().len() < 0x80 { o.push_byte(0) }
+
+    // PE Signature + COFF File Header (4 + 20 = 24 bytes)
+    o.push_bytes([0x50u8, 0x45, 0x00, 0x00])
+    wr16(mut o, 0x8664u16) // IMAGE_FILE_MACHINE_AMD64
+    wr16(mut o, 2u16)      // NumberOfSections (.text, .idata)
+    wr32(mut o, 0u32)      // TimeDateStamp
+    wr32(mut o, 0u32)      // PointerToSymbolTable
+    wr32(mut o, 0u32)      // NumberOfSymbols
+    wr16(mut o, 240u16)    // SizeOfOptionalHeader (PE32+ = 240)
+    wr16(mut o, 0x0022u16) // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+    // PE32+ Optional Header (240 bytes)
+    wr16(mut o, 0x020bu16) // Magic = PE32+
+    o.push_byte(1u8); o.push_byte(0u8)
+    wr32(mut o, text_raw_sz)   // SizeOfCode
+    wr32(mut o, idata_raw_sz)  // SizeOfInitializedData
+    wr32(mut o, 0u32)          // SizeOfUninitializedData
+    wr32(mut o, text_rva)      // AddressOfEntryPoint
+    wr32(mut o, text_rva)      // BaseOfCode
+    wr64(mut o, 0x140000000u64)// ImageBase
+    wr32(mut o, 0x1000u32)     // SectionAlignment
+    wr32(mut o, 0x200u32)      // FileAlignment
+    wr16(mut o, 6u16); wr16(mut o, 0u16) // OS Version 6.0
+    wr16(mut o, 0u16); wr16(mut o, 0u16) // Image Version
+    wr16(mut o, 6u16); wr16(mut o, 0u16) // Subsystem Version 6.0
+    wr32(mut o, 0u32)          // Win32VersionValue
+    wr32(mut o, size_of_image) // SizeOfImage
+    wr32(mut o, 0x200u32)      // SizeOfHeaders
+    wr32(mut o, 0u32)          // CheckSum
+    wr16(mut o, 3u16)          // Subsystem = WINDOWS_CUI
+    wr16(mut o, 0x8160u16)     // DllCharacteristics (HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT | TERMINAL_SERVER_AWARE)
+    wr64(mut o, 0x100000u64); wr64(mut o, 0x1000u64) // Stack Reserve/Commit
+    wr64(mut o, 0x100000u64); wr64(mut o, 0x1000u64) // Heap Reserve/Commit
+    wr32(mut o, 0u32)          // LoaderFlags
+    wr32(mut o, 16u32)         // NumberOfRvaAndSizes
+
+    // 16 Data Directories (128 bytes)
+    for di in 0..16 {
+        if di == 1 { wr32(mut o, idata_rva); wr32(mut o, 40u32) }       // Import Table
+        else if di == 12 { wr32(mut o, iat_rva); wr32(mut o, 16u32) }   // IAT
+        else { wr32(mut o, 0u32); wr32(mut o, 0u32) }
+    }
+
+    // Section 1: .text (40 bytes)
+    wr_fixed_str(mut o, ".text", 8)
+    wr32(mut o, text_vsz); wr32(mut o, text_rva)
+    wr32(mut o, text_raw_sz); wr32(mut o, text_foff)
+    wr32(mut o, 0u32); wr32(mut o, 0u32); wr16(mut o, 0u16); wr16(mut o, 0u16)
+    wr32(mut o, 0x60000020u32) // CNT_CODE | MEM_EXECUTE | MEM_READ
+
+    // Section 2: .idata (40 bytes)
+    wr_fixed_str(mut o, ".idata", 8)
+    wr32(mut o, idata_vsz); wr32(mut o, idata_rva)
+    wr32(mut o, idata_raw_sz); wr32(mut o, idata_foff)
+    wr32(mut o, 0u32); wr32(mut o, 0u32); wr16(mut o, 0u16); wr16(mut o, 0u16)
+    wr32(mut o, 0xc0000040u32) // CNT_INITIALIZED_DATA | MEM_READ | MEM_WRITE
+
+    // Pad headers to 0x200
+    while o.view_of().len() < text_foff.to_u64() { o.push_byte(0) }
+    o.push_bytes(code.view_of())
+    while o.view_of().len() < idata_foff.to_u64() { o.push_byte(0) }
+
+    // .idata contents
+    // Import Directory Entry 0 (KERNEL32.dll)
+    wr32(mut o, ilt_rva) // OriginalFirstThunk
+    wr32(mut o, 0u32)    // TimeDateStamp
+    wr32(mut o, 0u32)    // ForwarderChain
+    wr32(mut o, dll_rva) // Name RVA
+    wr32(mut o, iat_rva) // FirstThunk
+    // Null terminator (20 bytes)
+    for _ in 0..5 { wr32(mut o, 0u32) }
+    // ILT (16 bytes)
+    wr64(mut o, hn_rva.to_u64()); wr64(mut o, 0u64)
+    // IAT (16 bytes)
+    wr64(mut o, hn_rva.to_u64()); wr64(mut o, 0u64)
+    // Hint/Name (16 bytes): hint=0, "ExitProcess "
+    wr16(mut o, 0u16); wr_fixed_str(mut o, "ExitProcess", 14)
+    // DLL Name (16 bytes): "KERNEL32.dll "
+    wr_fixed_str(mut o, "KERNEL32.dll", 16)
+
+    while o.view_of().len() < (idata_foff + idata_raw_sz).to_u64() { o.push_byte(0) }
+    o
+}

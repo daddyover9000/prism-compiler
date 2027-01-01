@@ -1,0 +1,383 @@
+// Prism v71 — Unbounded C23/C++23 Lexer
+// Removes v63 513/1025 token caps and 65KB source caps; tracks exact source locations,
+// line splices, comments, binary/octal/dec/hex integers, hex-floats, and string/char literals.
+namespace prismv72
+
+pub struct LexResult {
+    ok: bool,
+    buf: std.bytes.Bytes,
+    tokens: Vec<Token>
+}
+
+priv fn is_alpha(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36
+}
+
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn is_hex(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+priv fn hex_val(c: u8) -> u64 {
+    if c >= 48 && c <= 57 { return (c - 48).to_u64() }
+    if c >= 65 && c <= 70 { return (c - 55).to_u64() }
+    (c - 87).to_u64()
+}
+
+priv fn is_ident_cont(c: u8) -> bool { is_alpha(c) || is_digit(c) }
+
+priv fn has_line_splice(src: [u8]) -> bool {
+    let i: u64 = 0
+    let n = src.len()
+    while i + 1 < n {
+        if src[i] == 92 && (src[i + 1] == 10 || (src[i + 1] == 13 && i + 2 < n && src[i + 2] == 10)) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+// Phase 2 translation: strip backslash-newline splices while preserving logical bytes.
+priv fn splice_lines(src: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let i: u64 = 0
+    while i < src.len() {
+        if src[i] == 92 {
+            if i + 1 < src.len() && src[i + 1] == 10 {
+                i += 2
+                continue
+            }
+            if i + 2 < src.len() && src[i + 1] == 13 && src[i + 2] == 10 {
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(src[i])
+        i += 1
+    }
+    out
+}
+
+priv fn parse_int_value(buf: [u8], off: u64, len: u64) -> u64 {
+    if len == 0 { return 0 }
+    let base: u64 = 10
+    let i: u64 = 0
+    if len >= 2 && buf[off] == 48 {
+        let c1 = buf[off + 1]
+        if c1 == 120 || c1 == 88 { base = 16; i = 2 }
+        else if c1 == 98 || c1 == 66 { base = 2; i = 2 }
+        else { base = 8; i = 1 }
+    }
+    let val: u64 = 0
+    while i < len {
+        let c = buf[off + i]
+        if c == 39 { i += 1; continue } // C23/C++14 digit separator '
+        if base == 16 && is_hex(c) { val = val * 16 + hex_val(c) }
+        else if base == 10 && is_digit(c) { val = val * 10 + (c - 48).to_u64() }
+        else if base == 8 && c >= 48 && c <= 55 { val = val * 8 + (c - 48).to_u64() }
+        else if base == 2 && (c == 48 || c == 49) { val = val * 2 + (c - 48).to_u64() }
+        else { break }
+        i += 1
+    }
+    val
+}
+
+
+priv fn parse_float_bits(b: [u8], off: u64, len: u64) -> u64 {
+    let i: u64 = 0
+    let val: f64 = 0.0
+    while i < len && b[off + i] >= 48 && b[off + i] <= 57 {
+        val = val * 10.0 + (b[off + i] - 48).to_f64()
+        i += 1
+    }
+    if i < len && b[off + i] == 46 {
+        i += 1
+        let scale: f64 = 0.1
+        while i < len && b[off + i] >= 48 && b[off + i] <= 57 {
+            val = val + (b[off + i] - 48).to_f64() * scale
+            scale = scale * 0.1
+            i += 1
+        }
+    }
+    if i < len && (b[off + i] == 101 || b[off + i] == 69) {
+        i += 1
+        let neg = false
+        if i < len && b[off + i] == 45 { neg = true; i += 1 }
+        else if i < len && b[off + i] == 43 { i += 1 }
+        let exp: i64 = 0
+        while i < len && b[off + i] >= 48 && b[off + i] <= 57 {
+            if exp < 400 { exp = exp * 10 + (b[off + i] - 48).to_i64() }
+            i += 1
+        }
+        if exp > 308 {
+            return if neg { 0u64 } else { 0x7ff0000000000000u64 }
+        }
+        let k: i64 = 0
+        while k < exp {
+            if neg { val = val * 0.1 } else { val = val * 10.0 }
+            k += 1
+        }
+    }
+    val.to_bits()
+}
+
+pub fn lex_source(src: [u8], file_id: u32, is_cxx: bool, mut sink: DiagSink) -> LexResult {
+    let did_splice = has_line_splice(src)
+    let spliced = if did_splice { splice_lines(src) } else { std.bytes.Bytes.new() }
+    let b = if did_splice { spliced.view_of() } else { src }
+    let n = b.len()
+    let toks: Vec<Token> = Vec.with_capacity(n / 4 + 16)
+    let i: u64 = 0
+    let line: u32 = 1
+    let col: u32 = 1
+    let at_line_start: bool = true
+    let saw_space: bool = false
+
+    while i < n {
+        let c = b[i]
+        // Whitespace
+        if c == 32 || c == 9 || c == 13 || c == 11 || c == 12 {
+            saw_space = true
+            i += 1; col += 1
+            continue
+        }
+        if c == 10 {
+            saw_space = true
+            at_line_start = true
+            i += 1; line += 1; col = 1
+            continue
+        }
+        // Line comment //
+        if c == 47 && i + 1 < n && b[i + 1] == 47 {
+            saw_space = true
+            i += 2; col += 2
+            while i < n && b[i] != 10 { i += 1; col += 1 }
+            continue
+        }
+        // Block comment /* ... */
+        if c == 47 && i + 1 < n && b[i + 1] == 42 {
+            let start_loc = Loc { file_id: file_id, line: line, col: col, offset: i, len: 2 }
+            saw_space = true
+            i += 2; col += 2
+            let closed = false
+            while i + 1 < n {
+                if b[i] == 42 && b[i + 1] == 47 {
+                    i += 2; col += 2; closed = true; break
+                }
+                if b[i] == 10 { line += 1; col = 1 } else { col += 1 }
+                i += 1
+            }
+            if !closed {
+                diag_error(mut sink, start_loc, "unterminated block comment")
+                return LexResult { ok: false, buf: spliced, tokens: toks }
+            }
+            continue
+        }
+
+        let start = i
+        let start_line = line
+        let start_col = col
+
+        // Identifier or keyword
+        if is_alpha(c) {
+            i += 1; col += 1
+            while i < n && is_ident_cont(b[i]) { i += 1; col += 1 }
+            let tlen = i - start
+            let k = classify_keyword(b, start, tlen, is_cxx)
+            toks.push(Token {
+                kind: k, suffix: SUF_NONE, line_start: at_line_start, has_space: saw_space,
+                loc: Loc { file_id: file_id, line: start_line, col: start_col, offset: start, len: tlen },
+                ival: 0, fval_bits: 0, text_off: start, text_len: tlen
+            })
+            at_line_start = false; saw_space = false
+            continue
+        }
+
+        // Numeric literal (int, hex, binary, float, hex-float 0x1p-967)
+        if is_digit(c) || (c == 46 && i + 1 < n && is_digit(b[i + 1])) {
+            let is_fp = c == 46
+            let is_hex_lit = c == 48 && i + 1 < n && (b[i + 1] == 120 || b[i + 1] == 88)
+            i += 1; col += 1
+            while i < n {
+                let ch = b[i]
+                if ch == 46 { is_fp = true; i += 1; col += 1; continue }
+                if !is_hex_lit && (ch == 101 || ch == 69) {
+                    is_fp = true; i += 1; col += 1
+                    if i < n && (b[i] == 43 || b[i] == 45) { i += 1; col += 1 }
+                    continue
+                }
+                if is_hex_lit && (ch == 112 || ch == 80) {
+                    is_fp = true; i += 1; col += 1
+                    if i < n && (b[i] == 43 || b[i] == 45) { i += 1; col += 1 }
+                    continue
+                }
+                if is_ident_cont(ch) || ch == 39 { i += 1; col += 1; continue }
+                break
+            }
+            let tlen = i - start
+            let suf: u8 = SUF_NONE
+            let k: u8 = if is_fp { TK_FLOAT_LIT } else { TK_INT_LIT }
+            // Inspect trailing suffix bytes
+            let p = i
+            while p > start {
+                let sc = b[p - 1]
+                if !is_fp && (sc == 117 || sc == 85) { suf = suf | SUF_U; p -= 1 }
+                else if !is_fp && (sc == 108 || sc == 76) {
+                    if p >= start + 2 && (b[p - 2] == 108 || b[p - 2] == 76) { suf = suf | SUF_LL; p -= 2 }
+                    else { suf = suf | SUF_L; p -= 1 }
+                } else if is_fp && (sc == 102 || sc == 70) { suf = suf | SUF_F; p -= 1 }
+                else if is_fp && (sc == 108 || sc == 76) { suf = suf | SUF_L; p -= 1 }
+                else { break }
+            }
+            let iv: u64 = if !is_fp { parse_int_value(b, start, p - start) } else { 0 }
+            let fb: u64 = if is_fp { parse_float_bits(b, start, p - start) } else { 0 }
+            toks.push(Token {
+                kind: k, suffix: suf, line_start: at_line_start, has_space: saw_space,
+                loc: Loc { file_id: file_id, line: start_line, col: start_col, offset: start, len: tlen },
+                ival: iv, fval_bits: fb, text_off: start, text_len: tlen
+            })
+            at_line_start = false; saw_space = false
+            continue
+        }
+
+        // String or Char literal
+        if c == 34 || c == 39 {
+            let quote = c
+            i += 1; col += 1
+            let closed = false
+            let chval: u64 = 0
+            while i < n {
+                let ch = b[i]
+                if ch == 92 && i + 1 < n {
+                    let esc = b[i + 1]
+                    if quote == 39 {
+                        chval = match esc { 110 => 10, 116 => 9, 114 => 13, 48 => 0, _ => esc.to_u64() }
+                    }
+                    i += 2; col += 2; continue
+                }
+                if ch == quote { i += 1; col += 1; closed = true; break }
+                if ch == 10 { break }
+                if quote == 39 { chval = ch.to_u64() }
+                i += 1; col += 1
+            }
+            let tlen = i - start
+            if !closed {
+                diag_error(mut sink, Loc { file_id: file_id, line: start_line, col: start_col, offset: start, len: tlen }, "unterminated literal")
+                return LexResult { ok: false, buf: spliced, tokens: toks }
+            }
+            toks.push(Token {
+                kind: if quote == 34 { TK_STR_LIT } else { TK_CHAR_LIT },
+                suffix: SUF_NONE, line_start: at_line_start, has_space: saw_space,
+                loc: Loc { file_id: file_id, line: start_line, col: start_col, offset: start, len: tlen },
+                ival: chval, fval_bits: 0, text_off: start, text_len: tlen
+            })
+            at_line_start = false; saw_space = false
+            continue
+        }
+
+        // Multi-char and single-char punctuators (O(1) first-byte dispatch)
+        let k: u8 = 255
+        let adv: u64 = 1
+        let c1: u8 = if i + 1 < n { b[i + 1] } else { 0 }
+        let c2: u8 = if i + 2 < n { b[i + 2] } else { 0 }
+
+        match c {
+            40 => { k = TK_LPAREN },
+            41 => { k = TK_RPAREN },
+            123 => { k = TK_LBRACE },
+            125 => { k = TK_RBRACE },
+            91 => { k = TK_LBRACK },
+            93 => { k = TK_RBRACK },
+            59 => { k = TK_SEMI },
+            44 => { k = TK_COMMA },
+            63 => { k = TK_QUESTION },
+            126 => { k = TK_TILDE },
+            43 => {
+                if c1 == 43 { k = TK_PLUSPLUS; adv = 2 }
+                else if c1 == 61 { k = TK_PLUSEQ; adv = 2 }
+                else { k = TK_PLUS }
+            },
+            45 => {
+                if c1 == 62 && c2 == 42 { k = TK_ARROW_STAR; adv = 3 }
+                else if c1 == 62 { k = TK_ARROW; adv = 2 }
+                else if c1 == 45 { k = TK_MINUSMINUS; adv = 2 }
+                else if c1 == 61 { k = TK_MINUSEQ; adv = 2 }
+                else { k = TK_MINUS }
+            },
+            42 => {
+                if c1 == 61 { k = TK_STAREQ; adv = 2 } else { k = TK_STAR }
+            },
+            47 => {
+                if c1 == 61 { k = TK_SLASHEQ; adv = 2 } else { k = TK_SLASH }
+            },
+            37 => {
+                if c1 == 61 { k = TK_PERCENTEQ; adv = 2 } else { k = TK_PERCENT }
+            },
+            38 => {
+                if c1 == 38 { k = TK_AMPAMP; adv = 2 }
+                else if c1 == 61 { k = TK_AMPEQ; adv = 2 }
+                else { k = TK_AMP }
+            },
+            124 => {
+                if c1 == 124 { k = TK_PIPEPIPE; adv = 2 }
+                else if c1 == 61 { k = TK_PIPEEQ; adv = 2 }
+                else { k = TK_PIPE }
+            },
+            94 => {
+                if c1 == 61 { k = TK_CARETEQ; adv = 2 } else { k = TK_CARET }
+            },
+            61 => {
+                if c1 == 61 { k = TK_EQEQ; adv = 2 } else { k = TK_ASSIGN }
+            },
+            33 => {
+                if c1 == 61 { k = TK_NE; adv = 2 } else { k = TK_BANG }
+            },
+            60 => {
+                if c1 == 60 && c2 == 61 { k = TK_SHLEQ; adv = 3 }
+                else if c1 == 61 && c2 == 62 { k = TK_SPACESHIP; adv = 3 }
+                else if c1 == 60 { k = TK_SHL; adv = 2 }
+                else if c1 == 61 { k = TK_LE; adv = 2 }
+                else { k = TK_LT }
+            },
+            62 => {
+                if c1 == 62 && c2 == 61 { k = TK_SHREQ; adv = 3 }
+                else if c1 == 62 { k = TK_SHR; adv = 2 }
+                else if c1 == 61 { k = TK_GE; adv = 2 }
+                else { k = TK_GT }
+            },
+            46 => {
+                if c1 == 46 && c2 == 46 { k = TK_ELLIPSIS; adv = 3 }
+                else if c1 == 42 { k = TK_DOT_STAR; adv = 2 }
+                else { k = TK_DOT }
+            },
+            58 => {
+                if c1 == 58 { k = TK_COLON_COLON; adv = 2 } else { k = TK_COLON }
+            },
+            35 => {
+                if c1 == 35 { k = TK_HASHHASH; adv = 2 } else { k = TK_HASH }
+            },
+            _ => { k = 255 }
+        }
+
+        if k == 255 {
+            diag_error(mut sink, Loc { file_id: file_id, line: start_line, col: start_col, offset: start, len: 1 }, "unexpected character in source")
+            return LexResult { ok: false, buf: spliced, tokens: toks }
+        }
+        toks.push(Token {
+            kind: k, suffix: SUF_NONE, line_start: at_line_start, has_space: saw_space,
+            loc: Loc { file_id: file_id, line: start_line, col: start_col, offset: start, len: adv },
+            ival: 0, fval_bits: 0, text_off: start, text_len: adv
+        })
+        i += adv; col += adv.to_u32()
+        at_line_start = false; saw_space = false
+    }
+
+    toks.push(Token {
+        kind: TK_EOF, suffix: SUF_NONE, line_start: at_line_start, has_space: saw_space,
+        loc: Loc { file_id: file_id, line: line, col: col, offset: n, len: 0 },
+        ival: 0, fval_bits: 0, text_off: n, text_len: 0
+    })
+    LexResult { ok: true, buf: spliced, tokens: toks }
+}

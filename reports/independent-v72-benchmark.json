@@ -1,0 +1,1216 @@
+{
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cpu_affinity": 0,
+  "ftlc_sha": "e80741b5bb7e77bcecc54f1d6fbe25e79a3f8346f81d8655707805db6c42d30d",
+  "prism_sha": "b49dbe618367eb30094bb3eb5d9c0b2af4ef396bad8ba2b806ec002068a91982",
+  "method": "Fresh process/output for each alternating pair; explicit FTLC -j1 --cache=off, both -O1; first sample not kernel-cache cold; one CPU; every compile and every generated executable validated; timings include process startup",
+  "workloads": {
+    "small_c99": {
+      "source_bytes": 109,
+      "source_sha": "aed57a65babfc3ac460916c86c9c33d820c8c66e79f81dc44ee3884941960960",
+      "exit_code": 55,
+      "results": [
+        {
+          "compiler": "FTLC",
+          "trial": 0,
+          "compile": {
+            "ms": 18.919064999863622,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.9445679997952539,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2048,
+          "output_sha": "7dcbcf69ed5a492f91b7b71e3c6e9356d1876b4c63343379157f6b034eed1bc5"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 0,
+          "compile": {
+            "ms": 2.816277999954764,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6402879998859135,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4371,
+          "output_sha": "640bbc66778b4069b237dae09e443333499faf6c51a152a4a456ab6edad42a3e"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 1,
+          "compile": {
+            "ms": 13.047106000158237,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6933590002518031,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4371,
+          "output_sha": "640bbc66778b4069b237dae09e443333499faf6c51a152a4a456ab6edad42a3e"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 1,
+          "compile": {
+            "ms": 21.55464900079096,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 3.0153089992381865,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2048,
+          "output_sha": "7dcbcf69ed5a492f91b7b71e3c6e9356d1876b4c63343379157f6b034eed1bc5"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 2,
+          "compile": {
+            "ms": 40.05226600020251,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 6.781965000300261,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2048,
+          "output_sha": "7dcbcf69ed5a492f91b7b71e3c6e9356d1876b4c63343379157f6b034eed1bc5"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 2,
+          "compile": {
+            "ms": 5.837014999997336,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.7155319999583298,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4371,
+          "output_sha": "640bbc66778b4069b237dae09e443333499faf6c51a152a4a456ab6edad42a3e"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 3,
+          "compile": {
+            "ms": 3.0797760000496055,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 1.791298000171082,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4371,
+          "output_sha": "640bbc66778b4069b237dae09e443333499faf6c51a152a4a456ab6edad42a3e"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 3,
+          "compile": {
+            "ms": 11.044248000871448,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6608289995710948,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2048,
+          "output_sha": "7dcbcf69ed5a492f91b7b71e3c6e9356d1876b4c63343379157f6b034eed1bc5"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 4,
+          "compile": {
+            "ms": 12.3190459999023,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6962829993426567,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2048,
+          "output_sha": "7dcbcf69ed5a492f91b7b71e3c6e9356d1876b4c63343379157f6b034eed1bc5"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 4,
+          "compile": {
+            "ms": 3.51363199933985,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6222510000952752,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4371,
+          "output_sha": "640bbc66778b4069b237dae09e443333499faf6c51a152a4a456ab6edad42a3e"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 5,
+          "compile": {
+            "ms": 5.04476700007217,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 1.3127350002832827,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4371,
+          "output_sha": "640bbc66778b4069b237dae09e443333499faf6c51a152a4a456ab6edad42a3e"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 5,
+          "compile": {
+            "ms": 20.2774480003427,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.9434369994778535,
+            "rc": 55,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2048,
+          "output_sha": "7dcbcf69ed5a492f91b7b71e3c6e9356d1876b4c63343379157f6b034eed1bc5"
+        }
+      ],
+      "summary": {
+        "FTLC": {
+          "first_compile_ms": 18.919064999863622,
+          "warm_compile_median_ms": 20.2774480003427,
+          "warm_compile_min_ms": 11.044248000871448,
+          "warm_compile_max_ms": 40.05226600020251,
+          "median_run_ms": 0.9434369994778535,
+          "output_bytes": 2048
+        },
+        "Prism": {
+          "first_compile_ms": 2.816277999954764,
+          "warm_compile_median_ms": 5.04476700007217,
+          "warm_compile_min_ms": 3.0797760000496055,
+          "warm_compile_max_ms": 13.047106000158237,
+          "median_run_ms": 0.7155319999583298,
+          "output_bytes": 4371
+        }
+      }
+    },
+    "large_1000fn_c99": {
+      "source_bytes": 217230,
+      "source_sha": "252befb7597829f4509df7cbe191de595e5c9e796b57f1ebfa6a34136693e7ba",
+      "exit_code": 64,
+      "results": [
+        {
+          "compiler": "FTLC",
+          "trial": 0,
+          "compile": {
+            "ms": 34.54477899958874,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.667548999444989,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 960,
+          "output_sha": "691e1c9748502ef2282278a43e271b2ac80708dde2890dd32f4b6931696f19c7"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 0,
+          "compile": {
+            "ms": 36.10068099987984,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 1.3142170000719489,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 22263,
+          "output_sha": "6e6a47902b9d6da4dca2cd459739525efc4845f57d91e3129d268407c18d65df"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 1,
+          "compile": {
+            "ms": 31.984207999812497,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 3.181600000061735,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 22263,
+          "output_sha": "6e6a47902b9d6da4dca2cd459739525efc4845f57d91e3129d268407c18d65df"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 1,
+          "compile": {
+            "ms": 45.89340700022149,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 14.846076999674551,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 960,
+          "output_sha": "691e1c9748502ef2282278a43e271b2ac80708dde2890dd32f4b6931696f19c7"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 2,
+          "compile": {
+            "ms": 52.69227700046031,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.7284610001079272,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 960,
+          "output_sha": "691e1c9748502ef2282278a43e271b2ac80708dde2890dd32f4b6931696f19c7"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 2,
+          "compile": {
+            "ms": 45.25747499974386,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 2.480138999999326,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 22263,
+          "output_sha": "6e6a47902b9d6da4dca2cd459739525efc4845f57d91e3129d268407c18d65df"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 3,
+          "compile": {
+            "ms": 39.152456000010716,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6820620001235511,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 22263,
+          "output_sha": "6e6a47902b9d6da4dca2cd459739525efc4845f57d91e3129d268407c18d65df"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 3,
+          "compile": {
+            "ms": 36.43508699951781,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.9951350002666004,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 960,
+          "output_sha": "691e1c9748502ef2282278a43e271b2ac80708dde2890dd32f4b6931696f19c7"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 4,
+          "compile": {
+            "ms": 49.383354000383406,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6671190003544325,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 960,
+          "output_sha": "691e1c9748502ef2282278a43e271b2ac80708dde2890dd32f4b6931696f19c7"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 4,
+          "compile": {
+            "ms": 46.90766099975008,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.7213310000224737,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 22263,
+          "output_sha": "6e6a47902b9d6da4dca2cd459739525efc4845f57d91e3129d268407c18d65df"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 5,
+          "compile": {
+            "ms": 28.62913499939168,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.9366060003230814,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 22263,
+          "output_sha": "6e6a47902b9d6da4dca2cd459739525efc4845f57d91e3129d268407c18d65df"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 5,
+          "compile": {
+            "ms": 28.21862400014652,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 0.6870090001029894,
+            "rc": 64,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 960,
+          "output_sha": "691e1c9748502ef2282278a43e271b2ac80708dde2890dd32f4b6931696f19c7"
+        }
+      ],
+      "summary": {
+        "FTLC": {
+          "first_compile_ms": 34.54477899958874,
+          "warm_compile_median_ms": 45.89340700022149,
+          "warm_compile_min_ms": 28.21862400014652,
+          "warm_compile_max_ms": 52.69227700046031,
+          "median_run_ms": 0.7284610001079272,
+          "output_bytes": 960
+        },
+        "Prism": {
+          "first_compile_ms": 36.10068099987984,
+          "warm_compile_median_ms": 39.152456000010716,
+          "warm_compile_min_ms": 28.62913499939168,
+          "warm_compile_max_ms": 46.90766099975008,
+          "median_run_ms": 0.9366060003230814,
+          "output_bytes": 22263
+        }
+      }
+    },
+    "runtime_int_loop": {
+      "source_bytes": 154,
+      "source_sha": "d1fdfabaff6c05868635d4145c9dc95a06e60837527767d8a8bb23e74e79ab79",
+      "exit_code": 0,
+      "results": [
+        {
+          "compiler": "FTLC",
+          "trial": 0,
+          "compile": {
+            "ms": 4.807397999684326,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 30.430898999838973,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1088,
+          "output_sha": "dafd4fe66570756efe48921385272ad53d34a1d0017416d35f28e97f82da1820"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 0,
+          "compile": {
+            "ms": 2.531457999793929,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 28.31435000007332,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4193,
+          "output_sha": "5ee3480a851d5e7c70ef24251ae5345af45ed08dca7ee3e54677d555679b084d"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 1,
+          "compile": {
+            "ms": 2.7153760001965566,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 84.74212799956149,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4193,
+          "output_sha": "5ee3480a851d5e7c70ef24251ae5345af45ed08dca7ee3e54677d555679b084d"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 1,
+          "compile": {
+            "ms": 18.347350000112783,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 39.68238600009499,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1088,
+          "output_sha": "dafd4fe66570756efe48921385272ad53d34a1d0017416d35f28e97f82da1820"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 2,
+          "compile": {
+            "ms": 5.075353000393079,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 84.33609000076103,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1088,
+          "output_sha": "dafd4fe66570756efe48921385272ad53d34a1d0017416d35f28e97f82da1820"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 2,
+          "compile": {
+            "ms": 3.4851889995479723,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 67.89116700019804,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4193,
+          "output_sha": "5ee3480a851d5e7c70ef24251ae5345af45ed08dca7ee3e54677d555679b084d"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 3,
+          "compile": {
+            "ms": 4.0426120003758115,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 47.34091599948442,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4193,
+          "output_sha": "5ee3480a851d5e7c70ef24251ae5345af45ed08dca7ee3e54677d555679b084d"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 3,
+          "compile": {
+            "ms": 11.242417999710597,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 54.522421999536164,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1088,
+          "output_sha": "dafd4fe66570756efe48921385272ad53d34a1d0017416d35f28e97f82da1820"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 4,
+          "compile": {
+            "ms": 10.441927000101714,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 45.19215800064558,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1088,
+          "output_sha": "dafd4fe66570756efe48921385272ad53d34a1d0017416d35f28e97f82da1820"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 4,
+          "compile": {
+            "ms": 7.500149999941641,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 62.04829299986159,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4193,
+          "output_sha": "5ee3480a851d5e7c70ef24251ae5345af45ed08dca7ee3e54677d555679b084d"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 5,
+          "compile": {
+            "ms": 6.630354000662919,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 66.75738200010528,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4193,
+          "output_sha": "5ee3480a851d5e7c70ef24251ae5345af45ed08dca7ee3e54677d555679b084d"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 5,
+          "compile": {
+            "ms": 11.731476999557344,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 70.65731799957575,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1088,
+          "output_sha": "dafd4fe66570756efe48921385272ad53d34a1d0017416d35f28e97f82da1820"
+        }
+      ],
+      "summary": {
+        "FTLC": {
+          "first_compile_ms": 4.807397999684326,
+          "warm_compile_median_ms": 11.242417999710597,
+          "warm_compile_min_ms": 5.075353000393079,
+          "warm_compile_max_ms": 18.347350000112783,
+          "median_run_ms": 54.522421999536164,
+          "output_bytes": 1088
+        },
+        "Prism": {
+          "first_compile_ms": 2.531457999793929,
+          "warm_compile_median_ms": 4.0426120003758115,
+          "warm_compile_min_ms": 2.7153760001965566,
+          "warm_compile_max_ms": 7.500149999941641,
+          "median_run_ms": 66.75738200010528,
+          "output_bytes": 4193
+        }
+      }
+    },
+    "runtime_fib34": {
+      "source_bytes": 132,
+      "source_sha": "ea7f34eb5ee51fbb629a361e3526e404f92aad804b36196a3cc5426059d26180",
+      "exit_code": 103,
+      "results": [
+        {
+          "compiler": "FTLC",
+          "trial": 0,
+          "compile": {
+            "ms": 10.033459999249317,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 22.485355999378953,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2112,
+          "output_sha": "5d63bae023289786f96aebd06301146ebd9e7343a4a5193595d351687cd9a6c4"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 0,
+          "compile": {
+            "ms": 5.327754999598255,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 18.39849700081686,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4387,
+          "output_sha": "7ff4e499e5b450c30326a1cb709c7ac989f39ed54ebd6eef1516b676188c297a"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 1,
+          "compile": {
+            "ms": 3.020666999873356,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 13.392678999480268,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4387,
+          "output_sha": "7ff4e499e5b450c30326a1cb709c7ac989f39ed54ebd6eef1516b676188c297a"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 1,
+          "compile": {
+            "ms": 15.798915999766905,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 33.453408999776,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2112,
+          "output_sha": "5d63bae023289786f96aebd06301146ebd9e7343a4a5193595d351687cd9a6c4"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 2,
+          "compile": {
+            "ms": 12.004539999907138,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 33.53537199927814,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2112,
+          "output_sha": "5d63bae023289786f96aebd06301146ebd9e7343a4a5193595d351687cd9a6c4"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 2,
+          "compile": {
+            "ms": 40.97964800075715,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 10.139060000255995,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4387,
+          "output_sha": "7ff4e499e5b450c30326a1cb709c7ac989f39ed54ebd6eef1516b676188c297a"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 3,
+          "compile": {
+            "ms": 2.1069659997010604,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 9.75423799991404,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4387,
+          "output_sha": "7ff4e499e5b450c30326a1cb709c7ac989f39ed54ebd6eef1516b676188c297a"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 3,
+          "compile": {
+            "ms": 5.432053000731685,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 18.112904999725288,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2112,
+          "output_sha": "5d63bae023289786f96aebd06301146ebd9e7343a4a5193595d351687cd9a6c4"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 4,
+          "compile": {
+            "ms": 6.7762150001726695,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 19.820987999992212,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2112,
+          "output_sha": "5d63bae023289786f96aebd06301146ebd9e7343a4a5193595d351687cd9a6c4"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 4,
+          "compile": {
+            "ms": 2.3436030005541397,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 9.802079999644775,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4387,
+          "output_sha": "7ff4e499e5b450c30326a1cb709c7ac989f39ed54ebd6eef1516b676188c297a"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 5,
+          "compile": {
+            "ms": 3.3232940004381817,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 11.599948999901244,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4387,
+          "output_sha": "7ff4e499e5b450c30326a1cb709c7ac989f39ed54ebd6eef1516b676188c297a"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 5,
+          "compile": {
+            "ms": 9.160990999589558,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 18.64761399974668,
+            "rc": 103,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 2112,
+          "output_sha": "5d63bae023289786f96aebd06301146ebd9e7343a4a5193595d351687cd9a6c4"
+        }
+      ],
+      "summary": {
+        "FTLC": {
+          "first_compile_ms": 10.033459999249317,
+          "warm_compile_median_ms": 9.160990999589558,
+          "warm_compile_min_ms": 5.432053000731685,
+          "warm_compile_max_ms": 15.798915999766905,
+          "median_run_ms": 19.820987999992212,
+          "output_bytes": 2112
+        },
+        "Prism": {
+          "first_compile_ms": 5.327754999598255,
+          "warm_compile_median_ms": 3.020666999873356,
+          "warm_compile_min_ms": 2.1069659997010604,
+          "warm_compile_max_ms": 40.97964800075715,
+          "median_run_ms": 10.139060000255995,
+          "output_bytes": 4387
+        }
+      }
+    },
+    "runtime_sse2_loop": {
+      "source_bytes": 209,
+      "source_sha": "bad3f6e4f086fb7ba1463041f8364f54b5aa1342eefdbc85afe7148221996597",
+      "exit_code": 51,
+      "results": [
+        {
+          "compiler": "FTLC",
+          "trial": 0,
+          "compile": {
+            "ms": 79.47843500005547,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 13.286547999996401,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1024,
+          "output_sha": "d61b5a7fc4a754a1200c76fc4e2ccbf64b4daa81dd74319dd1a2baad7bc879b5"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 0,
+          "compile": {
+            "ms": 2.6987999999619205,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 13.172244999623217,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4261,
+          "output_sha": "ee769bf0c3bc7c4436f80d5c874efd99f8691512b3e9ad77ec9931e2cf29ace0"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 1,
+          "compile": {
+            "ms": 3.794467999796325,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 22.898872000041592,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4261,
+          "output_sha": "ee769bf0c3bc7c4436f80d5c874efd99f8691512b3e9ad77ec9931e2cf29ace0"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 1,
+          "compile": {
+            "ms": 18.22599499973876,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 30.979729000137013,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1024,
+          "output_sha": "d61b5a7fc4a754a1200c76fc4e2ccbf64b4daa81dd74319dd1a2baad7bc879b5"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 2,
+          "compile": {
+            "ms": 12.107239000215486,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 36.65316200022062,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1024,
+          "output_sha": "d61b5a7fc4a754a1200c76fc4e2ccbf64b4daa81dd74319dd1a2baad7bc879b5"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 2,
+          "compile": {
+            "ms": 4.0051660007520695,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 21.2224070000957,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4261,
+          "output_sha": "ee769bf0c3bc7c4436f80d5c874efd99f8691512b3e9ad77ec9931e2cf29ace0"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 3,
+          "compile": {
+            "ms": 2.098754000144254,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 13.840155000252707,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4261,
+          "output_sha": "ee769bf0c3bc7c4436f80d5c874efd99f8691512b3e9ad77ec9931e2cf29ace0"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 3,
+          "compile": {
+            "ms": 4.321733999859134,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 12.517305000073975,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1024,
+          "output_sha": "d61b5a7fc4a754a1200c76fc4e2ccbf64b4daa81dd74319dd1a2baad7bc879b5"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 4,
+          "compile": {
+            "ms": 5.1021839999521035,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 11.717086000317067,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1024,
+          "output_sha": "d61b5a7fc4a754a1200c76fc4e2ccbf64b4daa81dd74319dd1a2baad7bc879b5"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 4,
+          "compile": {
+            "ms": 2.120326000294881,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 14.259419000154594,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4261,
+          "output_sha": "ee769bf0c3bc7c4436f80d5c874efd99f8691512b3e9ad77ec9931e2cf29ace0"
+        },
+        {
+          "compiler": "Prism",
+          "trial": 5,
+          "compile": {
+            "ms": 2.4506449999535107,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 12.302890999308147,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 4261,
+          "output_sha": "ee769bf0c3bc7c4436f80d5c874efd99f8691512b3e9ad77ec9931e2cf29ace0"
+        },
+        {
+          "compiler": "FTLC",
+          "trial": 5,
+          "compile": {
+            "ms": 4.662198999540124,
+            "rc": 0,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "execute": {
+            "ms": 12.578408000081254,
+            "rc": 51,
+            "stdout_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderr_sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "output_bytes": 1024,
+          "output_sha": "d61b5a7fc4a754a1200c76fc4e2ccbf64b4daa81dd74319dd1a2baad7bc879b5"
+        }
+      ],
+      "summary": {
+        "FTLC": {
+          "first_compile_ms": 79.47843500005547,
+          "warm_compile_median_ms": 5.1021839999521035,
+          "warm_compile_min_ms": 4.321733999859134,
+          "warm_compile_max_ms": 18.22599499973876,
+          "median_run_ms": 12.578408000081254,
+          "output_bytes": 1024
+        },
+        "Prism": {
+          "first_compile_ms": 2.6987999999619205,
+          "warm_compile_median_ms": 2.4506449999535107,
+          "warm_compile_min_ms": 2.098754000144254,
+          "warm_compile_max_ms": 4.0051660007520695,
+          "median_run_ms": 14.259419000154594,
+          "output_bytes": 4261
+        }
+      }
+    }
+  },
+  "peak_rss_valid": false,
+  "peak_rss_note": "Every raw wait4 RSS value was identical, consistent with inherited Python fork allocation; not used and removed from public benchmark results."
+}

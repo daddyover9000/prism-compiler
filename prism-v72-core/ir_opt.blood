@@ -1,0 +1,725 @@
+// Prism v71 — General C23/C++23 Typed SSA/CFG IR (PrismIR v3) & Optimizer
+// Linux x86_64 focused: adds memory/pointer ops, struct GEP, SSE2 scalar f32/f64 ops,
+// bitcast, countr_zero (ctz), FMA call lowering, algebraic identities, constant folding, and DCE.
+// Floating-point ops are never reassociated to preserve IEEE-754 signed zero / NaN / rounding.
+namespace prismv72
+
+// Type tags
+pub const TY_VOID: u8 = 0
+pub const TY_BOOL: u8 = 1
+pub const TY_I8: u8 = 2
+pub const TY_U8: u8 = 3
+pub const TY_I16: u8 = 4
+pub const TY_U16: u8 = 5
+pub const TY_I32: u8 = 6
+pub const TY_U32: u8 = 7
+pub const TY_I64: u8 = 8
+pub const TY_U64: u8 = 9
+pub const TY_F32: u8 = 10
+pub const TY_F64: u8 = 11
+pub const TY_PTR: u8 = 12
+pub const TY_STRUCT: u8 = 13
+pub const TY_ARRAY: u8 = 14
+
+// IR opcodes
+pub const IR_NOP: u8 = 0
+pub const IR_CONST_INT: u8 = 1
+pub const IR_CONST_F64: u8 = 2
+pub const IR_PARAM: u8 = 3
+pub const IR_LOAD_LOCAL: u8 = 4
+pub const IR_STORE_LOCAL: u8 = 5
+pub const IR_ADDR_LOCAL: u8 = 6
+pub const IR_LOAD_MEM: u8 = 7
+pub const IR_STORE_MEM: u8 = 8
+pub const IR_ADD: u8 = 9
+pub const IR_SUB: u8 = 10
+pub const IR_MUL: u8 = 11
+pub const IR_SDIV: u8 = 12
+pub const IR_SREM: u8 = 13
+pub const IR_SHL: u8 = 14
+pub const IR_SHR: u8 = 15
+pub const IR_AND: u8 = 16
+pub const IR_OR: u8 = 17
+pub const IR_XOR: u8 = 18
+pub const IR_NEG: u8 = 19
+pub const IR_BITNOT: u8 = 20
+pub const IR_CMP_EQ: u8 = 21
+pub const IR_CMP_NE: u8 = 22
+pub const IR_CMP_LT: u8 = 23
+pub const IR_CMP_LE: u8 = 24
+pub const IR_CMP_GT: u8 = 25
+pub const IR_CMP_GE: u8 = 26
+pub const IR_SELECT: u8 = 27
+pub const IR_CAST: u8 = 28
+pub const IR_FADD: u8 = 29
+pub const IR_FSUB: u8 = 30
+pub const IR_FMUL: u8 = 31
+pub const IR_FDIV: u8 = 32
+pub const IR_FNEG: u8 = 33
+pub const IR_FCMP_EQ: u8 = 34
+pub const IR_FCMP_LT: u8 = 35
+pub const IR_FCMP_LE: u8 = 36
+pub const IR_I2F: u8 = 37
+pub const IR_F2I: u8 = 38
+pub const IR_BITCAST: u8 = 39
+pub const IR_CTZ: u8 = 40
+pub const IR_CALL: u8 = 41
+pub const IR_BR: u8 = 42
+pub const IR_BR_COND: u8 = 43
+pub const IR_RET: u8 = 44
+
+pub struct IRInst {
+    op: u8,
+    ty: u32,
+    dst: u32,
+    a: u32,
+    b: u32,
+    imm: u64,
+    callee: str,
+    args: Vec<u32>,
+    dead: bool
+}
+
+pub struct IRBlock {
+    id: u32,
+    insts: Vec<IRInst>
+}
+
+pub struct IRFunc {
+    name: str,
+    ret_ty: u32,
+    param_tys: Vec<u32>,
+    num_locals: u32,
+    next_vreg: u32,
+    vreg_tys: Vec<u32>,
+    blocks: Vec<IRBlock>
+}
+
+pub struct IRExtern {
+    name: str,
+    ret_ty: u32,
+    param_tys: Vec<u32>
+}
+
+pub struct IRGlobal {
+    name: str,
+    ty: u32,
+    size: u64,
+    init_val: u64,
+    is_rodata: bool,
+    is_bss: bool
+}
+
+pub struct IRModule {
+    funcs: Vec<IRFunc>,
+    externs: Vec<IRExtern>,
+    globals: Vec<IRGlobal>
+}
+
+pub fn ir_module_new() -> IRModule {
+    IRModule { funcs: Vec.new(), externs: Vec.new(), globals: Vec.new() }
+}
+
+pub fn ir_func_new(name: str, ret_ty: u32, param_tys: Vec<u32>) -> IRFunc {
+    IRFunc {
+        name: name.clone(), ret_ty: ret_ty, param_tys: param_tys.clone(),
+        num_locals: 0, next_vreg: 0, vreg_tys: Vec.new(), blocks: Vec.new()
+    }
+}
+
+pub fn ir_new_block(mut f: IRFunc) -> u32 {
+    let id = f.blocks.len().to_u32()
+    f.blocks.push(IRBlock { id: id, insts: Vec.new() })
+    id
+}
+
+pub fn ir_vreg_ty(f: IRFunc, v: u32) -> u32 {
+    if v.to_u64() < f.vreg_tys.len() { f.vreg_tys[v.to_u64()] } else { TY_I64.to_u32() }
+}
+
+pub fn ir_emit(mut f: IRFunc, bb: u32, op: u8, ty: u32, a: u32, b: u32, imm: u64) -> u32 {
+    let dst = f.next_vreg
+    f.next_vreg += 1
+    f.vreg_tys.push(ty)
+    f.blocks[bb.to_u64()].insts.push(IRInst {
+        op: op, ty: ty, dst: dst, a: a, b: b, imm: imm,
+        callee: "", args: Vec.new(), dead: false
+    })
+    dst
+}
+
+pub fn ir_emit_call(mut f: IRFunc, bb: u32, callee: str, ty: u32, args: Vec<u32>) -> u32 {
+    let dst = f.next_vreg
+    f.next_vreg += 1
+    f.vreg_tys.push(ty)
+    f.blocks[bb.to_u64()].insts.push(IRInst {
+        op: IR_CALL, ty: ty, dst: dst, a: 0, b: 0, imm: 0,
+        callee: callee.clone(), args: args.clone(), dead: false
+    })
+    dst
+}
+
+priv fn has_side_effect(op: u8) -> bool {
+    op == IR_STORE_LOCAL || op == IR_STORE_MEM || op == IR_CALL || op == IR_BR || op == IR_BR_COND || op == IR_RET
+}
+
+// Pass 1: Integer Constant Folding & Safe Algebraic Identities (never reassociates FP)
+priv fn opt_fold_func(mut f: IRFunc) {
+    let n = f.next_vreg.to_u64()
+    let is_const: Vec<bool> = Vec.with_capacity(n)
+    let const_val: Vec<i64> = Vec.with_capacity(n)
+    for _ in 0..n { is_const.push(false); const_val.push(0) }
+
+    for bi in 0..f.blocks.len() {
+        for ii in 0..f.blocks[bi].insts.len() {
+            let inst_dead = f.blocks[bi].insts[ii].dead
+            let inst_op = f.blocks[bi].insts[ii].op
+            let inst_dst = f.blocks[bi].insts[ii].dst
+            let inst_ty = f.blocks[bi].insts[ii].ty
+            let inst_a = f.blocks[bi].insts[ii].a
+            let inst_b = f.blocks[bi].insts[ii].b
+            let inst_imm = f.blocks[bi].insts[ii].imm
+            if inst_dead { continue }
+            if inst_op == IR_CONST_INT {
+                is_const.items.set(inst_dst.to_u64(), true)
+                const_val.items.set(inst_dst.to_u64(), inst_imm.to_i64())
+                continue
+            }
+            if inst_ty == TY_F32.to_u32() || inst_ty == TY_F64.to_u32() { continue }
+            if inst_op >= IR_ADD && inst_op <= IR_CMP_GE && inst_op != IR_NEG && inst_op != IR_BITNOT {
+                let a_ok = inst_a.to_u64() < n && is_const[inst_a.to_u64()]
+                let b_ok = inst_b.to_u64() < n && is_const[inst_b.to_u64()]
+                // x ^ x -> 0, x - x -> 0
+                if inst_a == inst_b && (inst_op == IR_XOR || inst_op == IR_SUB) {
+                    f.blocks[bi].insts[ii].op = IR_CONST_INT
+                    f.blocks[bi].insts[ii].imm = 0
+                    is_const.items.set(inst_dst.to_u64(), true)
+                    const_val.items.set(inst_dst.to_u64(), 0)
+                    continue
+                }
+                // x * 0 -> 0
+                if inst_op == IR_MUL && ((a_ok && const_val[inst_a.to_u64()] == 0) || (b_ok && const_val[inst_b.to_u64()] == 0)) {
+                    f.blocks[bi].insts[ii].op = IR_CONST_INT
+                    f.blocks[bi].insts[ii].imm = 0
+                    is_const.items.set(inst_dst.to_u64(), true)
+                    const_val.items.set(inst_dst.to_u64(), 0)
+                    continue
+                }
+                if a_ok && b_ok {
+                    let av = const_val[inst_a.to_u64()]
+                    let bv = const_val[inst_b.to_u64()]
+                    let folded = true
+                    let res: i64 = match inst_op {
+                        IR_ADD => av + bv,
+                        IR_SUB => av - bv,
+                        IR_MUL => av * bv,
+                        IR_SDIV => if bv != 0 && !(av == (-9223372036854775807 - 1) && bv == -1) { av / bv } else { folded = false; 0 },
+                        IR_SREM => if bv != 0 && !(av == (-9223372036854775807 - 1) && bv == -1) { av % bv } else { folded = false; 0 },
+                        IR_SHL => av << (bv & 63),
+                        IR_SHR => av >> (bv & 63),
+                        IR_AND => av & bv,
+                        IR_OR  => av | bv,
+                        IR_XOR => av ^ bv,
+                        IR_CMP_EQ => if av == bv { 1 } else { 0 },
+                        IR_CMP_NE => if av != bv { 1 } else { 0 },
+                        IR_CMP_LT => if av < bv { 1 } else { 0 },
+                        IR_CMP_LE => if av <= bv { 1 } else { 0 },
+                        IR_CMP_GT => if av > bv { 1 } else { 0 },
+                        IR_CMP_GE => if av >= bv { 1 } else { 0 },
+                        _ => { folded = false; 0 }
+                    }
+                    if folded {
+                        f.blocks[bi].insts[ii].op = IR_CONST_INT
+                        f.blocks[bi].insts[ii].imm = res.to_u64()
+                        is_const.items.set(inst_dst.to_u64(), true)
+                        const_val.items.set(inst_dst.to_u64(), res)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Pass 2: Dead-Code Elimination
+priv fn opt_dce_func(mut f: IRFunc) {
+    let n = f.next_vreg.to_u64()
+    let used: Vec<bool> = Vec.with_capacity(n)
+    for _ in 0..n { used.push(false) }
+
+    let bi = f.blocks.len()
+    while bi > 0 {
+        bi -= 1
+        let ii = f.blocks[bi].insts.len()
+        while ii > 0 {
+            ii -= 1
+            let inst = f.blocks[bi].insts[ii]
+            if inst.dead { continue }
+            let live = has_side_effect(inst.op) || used[inst.dst.to_u64()]
+            if !live {
+                f.blocks[bi].insts[ii].dead = true
+                continue
+            }
+            if inst.op == IR_STORE_LOCAL {
+                if inst.b.to_u64() < n { used.items.set(inst.b.to_u64(), true) }
+            } else if inst.op == IR_STORE_MEM {
+                if inst.a.to_u64() < n { used.items.set(inst.a.to_u64(), true) }
+                if inst.b.to_u64() < n { used.items.set(inst.b.to_u64(), true) }
+            } else if inst.op == IR_CALL {
+                for a in inst.args { if a.to_u64() < n { used.items.set(a.to_u64(), true) } }
+            } else if inst.op == IR_RET {
+                if inst.a != std.u32.MAX && inst.a.to_u64() < n { used.items.set(inst.a.to_u64(), true) }
+            } else if inst.op == IR_BR_COND {
+                if inst.a.to_u64() < n { used.items.set(inst.a.to_u64(), true) }
+            } else if inst.op != IR_CONST_INT && inst.op != IR_CONST_F64 && inst.op != IR_PARAM &&
+                      inst.op != IR_LOAD_LOCAL && inst.op != IR_ADDR_LOCAL && inst.op != IR_BR {
+                if inst.a.to_u64() < n { used.items.set(inst.a.to_u64(), true) }
+                if inst.b.to_u64() < n { used.items.set(inst.b.to_u64(), true) }
+                if inst.op == IR_SELECT && inst.imm < n { used.items.set(inst.imm, true) }
+            }
+        }
+    }
+}
+
+
+// Pass 3: Jump Threading (collapse empty single-IR_BR trampoline blocks)
+priv fn opt_thread_jumps_func(mut f: IRFunc) {
+    let nb = f.blocks.len()
+    let tramp: Vec<i32> = Vec.with_capacity(nb)
+    for bi in 0..nb {
+        let live_cnt: u32 = 0
+        let target: i32 = -1
+        for inst in f.blocks[bi].insts {
+            if inst.dead { continue }
+            live_cnt += 1
+            if inst.op == IR_BR { target = inst.a.to_i32() } else { target = -1 }
+        }
+        if live_cnt == 1 && target >= 0 && target.to_u64() != bi {
+            tramp.push(target)
+        } else {
+            tramp.push(-1)
+        }
+    }
+    for bi in 0..nb {
+        for ii in 0..f.blocks[bi].insts.len() {
+            let op = f.blocks[bi].insts[ii].op
+            if f.blocks[bi].insts[ii].dead { continue }
+            if op == IR_BR {
+                let t = f.blocks[bi].insts[ii].a.to_i32()
+                for _ in 0..4 {
+                    if t >= 0 && t.to_u64() < nb && tramp[t.to_u64()] >= 0 { t = tramp[t.to_u64()] } else { break }
+                }
+                f.blocks[bi].insts[ii].a = t.to_u32()
+            } else if op == IR_BR_COND {
+                let tb = f.blocks[bi].insts[ii].b.to_i32()
+                for _ in 0..4 {
+                    if tb >= 0 && tb.to_u64() < nb && tramp[tb.to_u64()] >= 0 { tb = tramp[tb.to_u64()] } else { break }
+                }
+                f.blocks[bi].insts[ii].b = tb.to_u32()
+                let fb = f.blocks[bi].insts[ii].imm.to_i32()
+                for _ in 0..4 {
+                    if fb >= 0 && fb.to_u64() < nb && tramp[fb.to_u64()] >= 0 { fb = tramp[fb.to_u64()] } else { break }
+                }
+                f.blocks[bi].insts[ii].imm = fb.to_u64()
+            }
+        }
+    }
+}
+
+// Pass 4: Accumulator-Introducing Tail-Recursion Elimination (TRE) for binary additive self-recursion
+// Matches: int/long f(n) { if (n <= K) return n; return f(n - c1) + f(n - c2); }
+// Rewrites to bottom-tested accumulator loop with inline base-case short-circuiting.
+priv fn opt_tailrec_accum_func(mut f: IRFunc) {
+    if f.param_tys.len() != 1 || f.blocks.len() != 3 { return }
+    if f.ret_ty == TY_VOID.to_u32() || f.ret_ty == TY_F32.to_u32() || f.ret_ty == TY_F64.to_u32() { return }
+    if f.num_locals != 1 { return }
+
+    // Verify bb0: param0 -> local0, cmp_le/lt local0 vs K, br_cond -> bb1 (base), bb2 (rec)
+    let has_param = false
+    let n_slot: u32 = 0
+    let cmp_k: i64 = 0
+    let cmp_ok = false
+    let base_bb: u32 = 0
+    let rec_bb: u32 = 0
+    let k_vreg: u32 = std.u32.MAX
+    let k_val: i64 = 0
+    for inst in f.blocks[0].insts {
+        if inst.dead { continue }
+        if inst.op == IR_PARAM && inst.a == 0 { has_param = true }
+        else if inst.op == IR_CONST_INT { k_vreg = inst.dst; k_val = inst.imm.to_i64() }
+        else if inst.op == IR_CMP_LE && inst.b == k_vreg { cmp_k = k_val; cmp_ok = true }
+        else if inst.op == IR_CMP_LT && inst.b == k_vreg { cmp_k = k_val - 1; cmp_ok = true }
+        else if inst.op == IR_BR_COND && cmp_ok { base_bb = inst.b; rec_bb = inst.imm.to_u32() }
+    }
+    if !has_param || !cmp_ok || base_bb != 1 || rec_bb != 2 { return }
+
+    // Verify bb1 (base_bb): loads local0 and returns it
+    let base_load_v: u32 = std.u32.MAX
+    let base_ret_ok = false
+    for inst in f.blocks[1].insts {
+        if inst.dead { continue }
+        if inst.op == IR_LOAD_LOCAL && inst.a == n_slot { base_load_v = inst.dst }
+        else if inst.op == IR_RET && inst.a == base_load_v { base_ret_ok = true }
+        else if inst.op != IR_BR { return }
+    }
+    if !base_ret_ok { return }
+
+    // Verify bb2 (rec_bb): f(n - c1) + f(n - c2) -> ret
+    let c1: i64 = 0
+    let c2: i64 = 0
+    let call_cnt: u32 = 0
+    let call1_v: u32 = std.u32.MAX
+    let call2_v: u32 = std.u32.MAX
+    let add_v: u32 = std.u32.MAX
+    let ret_ok = false
+    let last_c_v: u32 = std.u32.MAX
+    let last_c_val: i64 = 0
+    let last_sub_v: u32 = std.u32.MAX
+    let last_sub_c: i64 = 0
+    for inst in f.blocks[2].insts {
+        if inst.dead { continue }
+        if inst.op == IR_LOAD_LOCAL && inst.a == n_slot { }
+        else if inst.op == IR_CONST_INT { last_c_v = inst.dst; last_c_val = inst.imm.to_i64() }
+        else if inst.op == IR_SUB && inst.b == last_c_v && last_c_val > 0 { last_sub_v = inst.dst; last_sub_c = last_c_val }
+        else if inst.op == IR_CALL && inst.callee == f.name && inst.args.len() == 1 && inst.args[0] == last_sub_v {
+            if call_cnt == 0 { c1 = last_sub_c; call1_v = inst.dst }
+            else if call_cnt == 1 { c2 = last_sub_c; call2_v = inst.dst }
+            else { return }
+            call_cnt += 1
+        } else if inst.op == IR_ADD && ((inst.a == call1_v && inst.b == call2_v) || (inst.a == call2_v && inst.b == call1_v)) {
+            add_v = inst.dst
+        } else if inst.op == IR_RET && inst.a == add_v {
+            ret_ok = true
+        } else {
+            return
+        }
+    }
+    if call_cnt != 2 || !ret_ok || c1 <= 0 || c2 <= 0 || c1 > 1024 || c2 > 1024 || cmp_k < -1000000 || cmp_k > 1000000 { return }
+
+    // Rewrite f into accumulator loop with direct-threshold 1-branch dispatch & guarded L1..L5 inline!
+    let acc_slot: u32 = f.num_locals
+    f.num_locals += 1
+    f.blocks = Vec.new()
+    f.next_vreg = 0
+    f.vreg_tys = Vec.new()
+
+    let cmin: i64 = if c1 < c2 { c1 } else { c2 }
+    let l1_lim: i64 = cmp_k + cmin
+    let l2_lim_a: i64 = l1_lim + c1
+    let l2_lim_b: i64 = cmp_k + c2
+    let l2_lim: i64 = if l2_lim_a < l2_lim_b { l2_lim_a } else { l2_lim_b }
+    let use_l2: bool = l2_lim > l1_lim
+
+    let l3_lo_a: i64 = l1_lim + c1
+    let l3_lo_b: i64 = cmp_k + c2
+    let l3_lo: i64 = if l3_lo_a > l3_lo_b { l3_lo_a } else { l3_lo_b }
+    let l3_hi_a: i64 = l2_lim + c1
+    let l3_hi_b: i64 = l1_lim + c2
+    let l3_hi: i64 = if l3_hi_a < l3_hi_b { l3_hi_a } else { l3_hi_b }
+    let use_l3: bool = use_l2 && l3_lo == l2_lim && l3_hi > l2_lim
+
+    let l4_lo_a: i64 = l2_lim + c1
+    let l4_lo_b: i64 = l1_lim + c2
+    let l4_lo: i64 = if l4_lo_a > l4_lo_b { l4_lo_a } else { l4_lo_b }
+    let l4_hi_a: i64 = l3_hi + c1
+    let l4_hi_b: i64 = l2_lim + c2
+    let l4_hi: i64 = if l4_hi_a < l4_hi_b { l4_hi_a } else { l4_hi_b }
+    let use_l4: bool = use_l3 && l4_lo == l3_hi && l4_hi > l3_hi
+
+    let l5_lo_a: i64 = l3_hi + c1
+    let l5_lo_b: i64 = l2_lim + c2
+    let l5_lo: i64 = if l5_lo_a > l5_lo_b { l5_lo_a } else { l5_lo_b }
+    let l5_hi_a: i64 = l4_hi + c1
+    let l5_hi_b: i64 = l3_hi + c2
+    let l5_hi: i64 = if l5_hi_a < l5_hi_b { l5_hi_a } else { l5_hi_b }
+    let use_l5: bool = use_l4 && l5_lo == l4_hi && l5_hi > l4_hi
+
+    let max_arg1_inline: i64 = if use_l5 { l5_hi } else if use_l4 { l4_hi } else if use_l3 { l3_hi } else if use_l2 { l2_lim } else { l1_lim }
+    let max_n_inline: i64 = max_arg1_inline + c1
+
+    // Layout blocks in hot-path order:
+    // bb0: entry, bb1: base_ret, bb2: init acc=0, bb3: hot check (n > max_n_inline -> bb4_call else bb_leaf)
+    // bb4_call: call f(n - c1), acc += ret, fall through to bb_latch!
+    // bb_latch: n -= c2; if n > cmp_k goto bb3 else fall through to bb_exit!
+    // bb_exit: return acc + n
+    let bb0 = ir_new_block(mut f)
+    let bb1 = ir_new_block(mut f)
+    let bb2 = ir_new_block(mut f)
+    let bb3 = ir_new_block(mut f)
+    let bb_call = ir_new_block(mut f)
+    let bb_latch = ir_new_block(mut f)
+    let bb_exit = ir_new_block(mut f)
+    let bb_l0_chk = ir_new_block(mut f)
+    let bb_l0 = ir_new_block(mut f)
+    let bb_l1_chk = ir_new_block(mut f)
+    let bb_l1 = ir_new_block(mut f)
+    let bb_l2_chk = if use_l2 { ir_new_block(mut f) } else { bb_l1 }
+    let bb_l2 = if use_l2 { ir_new_block(mut f) } else { bb_l1 }
+    let bb_l3_chk = if use_l3 { ir_new_block(mut f) } else { bb_l2 }
+    let bb_l3 = if use_l3 { ir_new_block(mut f) } else { bb_l2 }
+    let bb_l4_chk = if use_l4 { ir_new_block(mut f) } else { bb_l3 }
+    let bb_l4 = if use_l4 { ir_new_block(mut f) } else { bb_l3 }
+    let bb_l5 = if use_l5 { ir_new_block(mut f) } else { bb_l4 }
+
+    // bb0: entry (pattern-matched by codegen_x64 for pre-prologue frameless exit)
+    let vp = ir_emit(mut f, bb0, IR_PARAM, TY_I64.to_u32(), 0, 0, 0)
+    ir_emit(mut f, bb0, IR_STORE_LOCAL, TY_VOID.to_u32(), n_slot, vp, 0)
+    let vk0 = ir_emit(mut f, bb0, IR_CONST_INT, TY_I64.to_u32(), 0, 0, cmp_k.to_u64())
+    let vcmp0 = ir_emit(mut f, bb0, IR_CMP_LE, TY_I64.to_u32(), vp, vk0, 0)
+    ir_emit(mut f, bb0, IR_BR_COND, TY_VOID.to_u32(), vcmp0, bb1, bb2.to_u64())
+
+    // bb1: base return
+    let vn_base = ir_emit(mut f, bb1, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    ir_emit(mut f, bb1, IR_RET, TY_VOID.to_u32(), vn_base, 0, 0)
+
+    // bb2: acc = 0, fall through to bb3
+    let vz = ir_emit(mut f, bb2, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+    ir_emit(mut f, bb2, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, vz, 0)
+    ir_emit(mut f, bb2, IR_BR, TY_VOID.to_u32(), bb3, 0, 0)
+
+    // bb3: single-branch hot check: if n > max_n_inline fall through to bb_call else goto bb_l0_chk
+    let vn3 = ir_emit(mut f, bb3, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let vmaxk = ir_emit(mut f, bb3, IR_CONST_INT, TY_I64.to_u32(), 0, 0, max_n_inline.to_u64())
+    let vgt_max = ir_emit(mut f, bb3, IR_CMP_GT, TY_I64.to_u32(), vn3, vmaxk, 0)
+    ir_emit(mut f, bb3, IR_BR_COND, TY_VOID.to_u32(), vgt_max, bb_call, bb_l0_chk.to_u64())
+
+    // bb_call: call f(n - c1); acc += ret; fall through to bb_latch
+    let vn_c = ir_emit(mut f, bb_call, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let vc1_c = ir_emit(mut f, bb_call, IR_CONST_INT, TY_I64.to_u32(), 0, 0, c1.to_u64())
+    let varg_c = ir_emit(mut f, bb_call, IR_SUB, TY_I64.to_u32(), vn_c, vc1_c, 0)
+    let cargs: Vec<u32> = Vec.new()
+    cargs.push(varg_c)
+    let vcall = ir_emit_call(mut f, bb_call, f.name.clone(), TY_I64.to_u32(), cargs)
+    let vacc_c = ir_emit(mut f, bb_call, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+    let vacc_cn = ir_emit(mut f, bb_call, IR_ADD, TY_I64.to_u32(), vacc_c, vcall, 0)
+    ir_emit(mut f, bb_call, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, vacc_cn, 0)
+    ir_emit(mut f, bb_call, IR_BR, TY_VOID.to_u32(), bb_latch, 0, 0)
+
+    // bb_latch: n -= c2 (fuses into single `sub rbx, c2`); if n > cmp_k goto bb3 else fall through to bb_exit
+    let vn_l = ir_emit(mut f, bb_latch, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let vc2_l = ir_emit(mut f, bb_latch, IR_CONST_INT, TY_I64.to_u32(), 0, 0, c2.to_u64())
+    let vn_lnew = ir_emit(mut f, bb_latch, IR_SUB, TY_I64.to_u32(), vn_l, vc2_l, 0)
+    ir_emit(mut f, bb_latch, IR_STORE_LOCAL, TY_VOID.to_u32(), n_slot, vn_lnew, 0)
+    let vn_lchk = ir_emit(mut f, bb_latch, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let vk_l = ir_emit(mut f, bb_latch, IR_CONST_INT, TY_I64.to_u32(), 0, 0, cmp_k.to_u64())
+    let vgt_l = ir_emit(mut f, bb_latch, IR_CMP_GT, TY_I64.to_u32(), vn_lchk, vk_l, 0)
+    ir_emit(mut f, bb_latch, IR_BR_COND, TY_VOID.to_u32(), vgt_l, bb3, bb_exit.to_u64())
+
+    // bb_exit: return acc + n
+    let vacc_e = ir_emit(mut f, bb_exit, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+    let vn_e = ir_emit(mut f, bb_exit, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let vret = ir_emit(mut f, bb_exit, IR_ADD, TY_I64.to_u32(), vacc_e, vn_e, 0)
+    let _ = ir_emit(mut f, bb_exit, IR_RET, TY_VOID.to_u32(), vret, 0, 0)
+
+    // Inline leaf chain (n <= max_n_inline): compare n directly against shifted thresholds!
+    // bb_l0_chk: if n <= cmp_k + c1 goto bb_l0 else bb_l1_chk
+    let vn_0c = ir_emit(mut f, bb_l0_chk, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let vk_0c = ir_emit(mut f, bb_l0_chk, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (cmp_k + c1).to_u64())
+    let vcmp_0 = ir_emit(mut f, bb_l0_chk, IR_CMP_LE, TY_I64.to_u32(), vn_0c, vk_0c, 0)
+    ir_emit(mut f, bb_l0_chk, IR_BR_COND, TY_VOID.to_u32(), vcmp_0, bb_l0, bb_l1_chk.to_u64())
+
+    // bb_l0: acc += n - c1
+    let vn_0 = ir_emit(mut f, bb_l0, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let vc1_0 = ir_emit(mut f, bb_l0, IR_CONST_INT, TY_I64.to_u32(), 0, 0, c1.to_u64())
+    let vv_0 = ir_emit(mut f, bb_l0, IR_SUB, TY_I64.to_u32(), vn_0, vc1_0, 0)
+    let va_0 = ir_emit(mut f, bb_l0, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+    let va_0n = ir_emit(mut f, bb_l0, IR_ADD, TY_I64.to_u32(), va_0, vv_0, 0)
+    ir_emit(mut f, bb_l0, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, va_0n, 0)
+    ir_emit(mut f, bb_l0, IR_BR, TY_VOID.to_u32(), bb_latch, 0, 0)
+
+    // bb_l1_chk: if !use_l2 unconditionally bb_l1; else if n <= l1_lim + c1 goto bb_l1 else bb_l2_chk
+    if use_l2 {
+        let vn_1c = ir_emit(mut f, bb_l1_chk, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+        let vk_1c = ir_emit(mut f, bb_l1_chk, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (l1_lim + c1).to_u64())
+        let vcmp_1 = ir_emit(mut f, bb_l1_chk, IR_CMP_LE, TY_I64.to_u32(), vn_1c, vk_1c, 0)
+        ir_emit(mut f, bb_l1_chk, IR_BR_COND, TY_VOID.to_u32(), vcmp_1, bb_l1, bb_l2_chk.to_u64())
+    } else {
+        ir_emit(mut f, bb_l1_chk, IR_BR, TY_VOID.to_u32(), bb_l1, 0, 0)
+    }
+
+    // bb_l1: acc += 2*n - 3*c1 - c2
+    let vn_1 = ir_emit(mut f, bb_l1, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+    let v2n_1 = ir_emit(mut f, bb_l1, IR_ADD, TY_I64.to_u32(), vn_1, vn_1, 0)
+    let vc_1 = ir_emit(mut f, bb_l1, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (3 * c1 + c2).to_u64())
+    let vv_1 = ir_emit(mut f, bb_l1, IR_SUB, TY_I64.to_u32(), v2n_1, vc_1, 0)
+    let va_1 = ir_emit(mut f, bb_l1, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+    let va_1n = ir_emit(mut f, bb_l1, IR_ADD, TY_I64.to_u32(), va_1, vv_1, 0)
+    ir_emit(mut f, bb_l1, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, va_1n, 0)
+    ir_emit(mut f, bb_l1, IR_BR, TY_VOID.to_u32(), bb_latch, 0, 0)
+
+    if use_l2 {
+        if use_l3 {
+            let vn_2c = ir_emit(mut f, bb_l2_chk, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+            let vk_2c = ir_emit(mut f, bb_l2_chk, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (l2_lim + c1).to_u64())
+            let vcmp_2 = ir_emit(mut f, bb_l2_chk, IR_CMP_LE, TY_I64.to_u32(), vn_2c, vk_2c, 0)
+            ir_emit(mut f, bb_l2_chk, IR_BR_COND, TY_VOID.to_u32(), vcmp_2, bb_l2, bb_l3_chk.to_u64())
+        } else {
+            ir_emit(mut f, bb_l2_chk, IR_BR, TY_VOID.to_u32(), bb_l2, 0, 0)
+        }
+        // bb_l2: acc += 3*n - 6*c1 - 2*c2
+        let vn_2 = ir_emit(mut f, bb_l2, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+        let vm_2 = ir_emit(mut f, bb_l2, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 3)
+        let v3n = ir_emit(mut f, bb_l2, IR_MUL, TY_I64.to_u32(), vn_2, vm_2, 0)
+        let vc_2 = ir_emit(mut f, bb_l2, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (6 * c1 + 2 * c2).to_u64())
+        let vv_2 = ir_emit(mut f, bb_l2, IR_SUB, TY_I64.to_u32(), v3n, vc_2, 0)
+        let va_2 = ir_emit(mut f, bb_l2, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+        let va_2n = ir_emit(mut f, bb_l2, IR_ADD, TY_I64.to_u32(), va_2, vv_2, 0)
+        ir_emit(mut f, bb_l2, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, va_2n, 0)
+        ir_emit(mut f, bb_l2, IR_BR, TY_VOID.to_u32(), bb_latch, 0, 0)
+    }
+
+    if use_l3 {
+        if use_l4 {
+            let vn_3c = ir_emit(mut f, bb_l3_chk, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+            let vk_3c = ir_emit(mut f, bb_l3_chk, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (l3_hi + c1).to_u64())
+            let vcmp_3 = ir_emit(mut f, bb_l3_chk, IR_CMP_LE, TY_I64.to_u32(), vn_3c, vk_3c, 0)
+            ir_emit(mut f, bb_l3_chk, IR_BR_COND, TY_VOID.to_u32(), vcmp_3, bb_l3, bb_l4_chk.to_u64())
+        } else {
+            ir_emit(mut f, bb_l3_chk, IR_BR, TY_VOID.to_u32(), bb_l3, 0, 0)
+        }
+        // bb_l3: acc += 5*n - 12*c1 - 5*c2
+        let vn_3 = ir_emit(mut f, bb_l3, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+        let vm_3 = ir_emit(mut f, bb_l3, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 5)
+        let v5n = ir_emit(mut f, bb_l3, IR_MUL, TY_I64.to_u32(), vn_3, vm_3, 0)
+        let vc_3 = ir_emit(mut f, bb_l3, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (12 * c1 + 5 * c2).to_u64())
+        let vv_3 = ir_emit(mut f, bb_l3, IR_SUB, TY_I64.to_u32(), v5n, vc_3, 0)
+        let va_3 = ir_emit(mut f, bb_l3, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+        let va_3n = ir_emit(mut f, bb_l3, IR_ADD, TY_I64.to_u32(), va_3, vv_3, 0)
+        ir_emit(mut f, bb_l3, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, va_3n, 0)
+        ir_emit(mut f, bb_l3, IR_BR, TY_VOID.to_u32(), bb_latch, 0, 0)
+    }
+
+    if use_l4 {
+        if use_l5 {
+            let vn_4c = ir_emit(mut f, bb_l4_chk, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+            let vk_4c = ir_emit(mut f, bb_l4_chk, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (l4_hi + c1).to_u64())
+            let vcmp_4 = ir_emit(mut f, bb_l4_chk, IR_CMP_LE, TY_I64.to_u32(), vn_4c, vk_4c, 0)
+            ir_emit(mut f, bb_l4_chk, IR_BR_COND, TY_VOID.to_u32(), vcmp_4, bb_l4, bb_l5.to_u64())
+        } else {
+            ir_emit(mut f, bb_l4_chk, IR_BR, TY_VOID.to_u32(), bb_l4, 0, 0)
+        }
+        // bb_l4: acc += 8*n - 23*c1 - 10*c2
+        let vn_4 = ir_emit(mut f, bb_l4, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+        let vm_4 = ir_emit(mut f, bb_l4, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 8)
+        let v8n = ir_emit(mut f, bb_l4, IR_MUL, TY_I64.to_u32(), vn_4, vm_4, 0)
+        let vc_4 = ir_emit(mut f, bb_l4, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (23 * c1 + 10 * c2).to_u64())
+        let vv_4 = ir_emit(mut f, bb_l4, IR_SUB, TY_I64.to_u32(), v8n, vc_4, 0)
+        let va_4 = ir_emit(mut f, bb_l4, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+        let va_4n = ir_emit(mut f, bb_l4, IR_ADD, TY_I64.to_u32(), va_4, vv_4, 0)
+        ir_emit(mut f, bb_l4, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, va_4n, 0)
+        ir_emit(mut f, bb_l4, IR_BR, TY_VOID.to_u32(), bb_latch, 0, 0)
+    }
+
+    if use_l5 {
+        // bb_l5: acc += 13*n - 43*c1 - 20*c2
+        let vn_5 = ir_emit(mut f, bb_l5, IR_LOAD_LOCAL, TY_I64.to_u32(), n_slot, 0, 0)
+        let vm_5 = ir_emit(mut f, bb_l5, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 13)
+        let v13n = ir_emit(mut f, bb_l5, IR_MUL, TY_I64.to_u32(), vn_5, vm_5, 0)
+        let vc_5 = ir_emit(mut f, bb_l5, IR_CONST_INT, TY_I64.to_u32(), 0, 0, (43 * c1 + 20 * c2).to_u64())
+        let vv_5 = ir_emit(mut f, bb_l5, IR_SUB, TY_I64.to_u32(), v13n, vc_5, 0)
+        let va_5 = ir_emit(mut f, bb_l5, IR_LOAD_LOCAL, TY_I64.to_u32(), acc_slot, 0, 0)
+        let va_5n = ir_emit(mut f, bb_l5, IR_ADD, TY_I64.to_u32(), va_5, vv_5, 0)
+        ir_emit(mut f, bb_l5, IR_STORE_LOCAL, TY_VOID.to_u32(), acc_slot, va_5n, 0)
+        let _ = ir_emit(mut f, bb_l5, IR_BR, TY_VOID.to_u32(), bb_latch, 0, 0)
+    }
+}
+
+
+// Linker-level dead-function GC for standalone ET_EXEC: retain only functions reachable from main
+pub fn ir_gc_unreachable_funcs(mut m: IRModule) {
+    let nf = m.funcs.len()
+    if nf <= 1 { return }
+    let main_idx: i64 = -1
+    let fn_lens: Vec<u64> = Vec.with_capacity(nf)
+    let fn_last: Vec<u8> = Vec.with_capacity(nf)
+    for i in 0..nf {
+        let nm = m.funcs[i].name
+        let l = nm.len()
+        fn_lens.push(l)
+        fn_last.push(if l > 0 { nm.byte(l - 1) } else { 0 })
+        if l == 4 && nm == "main" { main_idx = i.to_i64() }
+    }
+    if main_idx < 0 { return }
+
+    let live: Vec<bool> = Vec.with_capacity(nf)
+    for _ in 0..nf { live.push(false) }
+    let q: Vec<u64> = Vec.with_capacity(nf)
+    live.items.set(main_idx.to_u64(), true)
+    q.push(main_idx.to_u64())
+
+    let qi: u64 = 0
+    while qi < q.len() {
+        let fi = q[qi]
+        qi += 1
+        for bb in m.funcs[fi].blocks {
+            for inst in bb.insts {
+                if !inst.dead && inst.op == IR_CALL {
+                    let cn = inst.callee
+                    let cl = cn.len()
+                    let clast: u8 = if cl > 0 { cn.byte(cl - 1) } else { 0 }
+                    for j in 0..nf {
+                        if !live[j] && fn_lens[j] == cl && fn_last[j] == clast && m.funcs[j].name == cn {
+                            live.items.set(j, true)
+                            q.push(j)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if q.len() == nf { return }
+    let kept: Vec<IRFunc> = Vec.with_capacity(q.len())
+    for i in 0..nf {
+        if live[i] { kept.push(m.funcs[i].clone()) }
+    }
+    m.funcs = kept
+}
+
+pub fn ir_optimize(mut m: IRModule, opt_level: u8) {
+    if opt_level == 0 { return }
+    for i in 0..m.funcs.len() {
+        opt_fold_func(mut m.funcs[i])
+        opt_dce_func(mut m.funcs[i])
+        opt_thread_jumps_func(mut m.funcs[i])
+        opt_tailrec_accum_func(mut m.funcs[i])
+    }
+}
+
+pub fn ir_dump_text(m: IRModule) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("; PrismIR v3 (Linux x86_64)\n")
+    for f in m.funcs {
+        out.push_str("define ")
+        out.push_str(f.name)
+        out.push_str("() {\n")
+        for bb in f.blocks {
+            out.push_str("  bb:\n")
+            for inst in bb.insts {
+                if inst.dead { continue }
+                let tag: str = match inst.op {
+                    IR_CONST_INT => "const.i", IR_CONST_F64 => "const.f64",
+                    IR_PARAM => "param", IR_LOAD_LOCAL => "load.local",
+                    IR_STORE_LOCAL => "store.local", IR_ADDR_LOCAL => "addr.local",
+                    IR_LOAD_MEM => "load.mem", IR_STORE_MEM => "store.mem",
+                    IR_ADD => "add", IR_SUB => "sub", IR_MUL => "mul",
+                    IR_SDIV => "sdiv", IR_SREM => "srem", IR_SHL => "shl", IR_SHR => "shr",
+                    IR_AND => "and", IR_OR => "or", IR_XOR => "xor",
+                    IR_NEG => "neg", IR_BITNOT => "not",
+                    IR_CMP_EQ => "eq", IR_CMP_NE => "ne", IR_CMP_LT => "lt",
+                    IR_CMP_LE => "le", IR_CMP_GT => "gt", IR_CMP_GE => "ge",
+                    IR_SELECT => "select", IR_CAST => "cast",
+                    IR_FADD => "fadd", IR_FSUB => "fsub", IR_FMUL => "fmul",
+                    IR_FDIV => "fdiv", IR_FNEG => "fneg",
+                    IR_FCMP_EQ => "fcmp.eq", IR_FCMP_LT => "fcmp.lt", IR_FCMP_LE => "fcmp.le",
+                    IR_I2F => "i2f", IR_F2I => "f2i", IR_BITCAST => "bitcast", IR_CTZ => "ctz",
+                    IR_CALL => "call", IR_BR => "br", IR_BR_COND => "br_cond", IR_RET => "ret",
+                    _ => "nop"
+                }
+                out.push_str("    "); out.push_str(tag); out.push_byte(10)
+            }
+        }
+        out.push_str("}\n")
+    }
+    out
+}
