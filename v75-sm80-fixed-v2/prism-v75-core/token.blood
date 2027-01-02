@@ -1,0 +1,362 @@
+// Prism v71 — General C23/C++23 Token Definitions, Source Locations & Diagnostics
+// Upstream FTLC reference: Rysana, Inc. (MIT License), commit 299d60406e75694077feeba827a2e2b1acdf859a
+// Preserves prismftltoken IDs 0..85 for compatibility with v63 and extends for C23/C++23.
+namespace prismv75
+
+// Core token kinds (0..85 match prismftltoken verbatim)
+pub const TK_EOF: u8 = 0
+pub const TK_IDENT: u8 = 1
+pub const TK_INT_LIT: u8 = 2
+pub const TK_FLOAT_LIT: u8 = 3
+pub const TK_CHAR_LIT: u8 = 4
+pub const TK_STR_LIT: u8 = 5
+pub const TK_LPAREN: u8 = 6
+pub const TK_RPAREN: u8 = 7
+pub const TK_LBRACE: u8 = 8
+pub const TK_RBRACE: u8 = 9
+pub const TK_LBRACK: u8 = 10
+pub const TK_RBRACK: u8 = 11
+pub const TK_SEMI: u8 = 12
+pub const TK_COMMA: u8 = 13
+pub const TK_DOT: u8 = 14
+pub const TK_ARROW: u8 = 15
+pub const TK_QUESTION: u8 = 16
+pub const TK_COLON: u8 = 17
+pub const TK_COLON_COLON: u8 = 18
+pub const TK_PLUS: u8 = 19
+pub const TK_MINUS: u8 = 20
+pub const TK_STAR: u8 = 21
+pub const TK_SLASH: u8 = 22
+pub const TK_PERCENT: u8 = 23
+pub const TK_AMP: u8 = 24
+pub const TK_PIPE: u8 = 25
+pub const TK_CARET: u8 = 26
+pub const TK_TILDE: u8 = 27
+pub const TK_BANG: u8 = 28
+pub const TK_ASSIGN: u8 = 29
+pub const TK_LT: u8 = 30
+pub const TK_GT: u8 = 31
+pub const TK_LE: u8 = 32
+pub const TK_GE: u8 = 33
+pub const TK_EQEQ: u8 = 34
+pub const TK_NE: u8 = 35
+pub const TK_AMPAMP: u8 = 36
+pub const TK_PIPEPIPE: u8 = 37
+pub const TK_SHL: u8 = 38
+pub const TK_SHR: u8 = 39
+pub const TK_PLUSPLUS: u8 = 40
+pub const TK_MINUSMINUS: u8 = 41
+pub const TK_PLUSEQ: u8 = 42
+pub const TK_MINUSEQ: u8 = 43
+pub const TK_STAREQ: u8 = 44
+pub const TK_SLASHEQ: u8 = 45
+pub const TK_PERCENTEQ: u8 = 46
+pub const TK_AMPEQ: u8 = 47
+pub const TK_PIPEEQ: u8 = 48
+pub const TK_CARETEQ: u8 = 49
+pub const TK_SHLEQ: u8 = 50
+pub const TK_SHREQ: u8 = 51
+pub const TK_ELLIPSIS: u8 = 52
+pub const TK_HASH: u8 = 53
+pub const TK_LAZY_BODY: u8 = 54
+pub const TK_PP_NUMBER: u8 = 55
+
+// Base C/C++ keywords (56..85 match prismftltoken)
+pub const TK_KW_INT: u8 = 56
+pub const TK_KW_LONG: u8 = 57
+pub const TK_KW_SHORT: u8 = 58
+pub const TK_KW_CHAR: u8 = 59
+pub const TK_KW_BOOL: u8 = 60
+pub const TK_KW_BOOL2: u8 = 61
+pub const TK_KW_VOID: u8 = 62
+pub const TK_KW_UNSIGNED: u8 = 63
+pub const TK_KW_SIGNED: u8 = 64
+pub const TK_KW_DOUBLE: u8 = 65
+pub const TK_KW_FLOAT: u8 = 66
+pub const TK_KW_CONST: u8 = 67
+pub const TK_KW_STATIC: u8 = 68
+pub const TK_KW_EXTERN: u8 = 69
+pub const TK_KW_INLINE: u8 = 70
+pub const TK_KW_VOLATILE: u8 = 71
+pub const TK_KW_REGISTER: u8 = 72
+pub const TK_KW_CONSTEXPR: u8 = 73
+pub const TK_KW_IF: u8 = 74
+pub const TK_KW_ELSE: u8 = 75
+pub const TK_KW_WHILE: u8 = 76
+pub const TK_KW_FOR: u8 = 77
+pub const TK_KW_DO: u8 = 78
+pub const TK_KW_RETURN: u8 = 79
+pub const TK_KW_BREAK: u8 = 80
+pub const TK_KW_CONTINUE: u8 = 81
+pub const TK_KW_STRUCT: u8 = 82
+pub const TK_KW_SIZEOF: u8 = 83
+pub const TK_KW_TRUE: u8 = 84
+pub const TK_KW_FALSE: u8 = 85
+
+// Extended C23 / C++23 operators & keywords (86..140)
+pub const TK_HASHHASH: u8 = 86
+pub const TK_SPACESHIP: u8 = 87
+pub const TK_DOT_STAR: u8 = 88
+pub const TK_ARROW_STAR: u8 = 89
+pub const TK_KW_SWITCH: u8 = 90
+pub const TK_KW_CASE: u8 = 91
+pub const TK_KW_DEFAULT: u8 = 92
+pub const TK_KW_ENUM: u8 = 93
+pub const TK_KW_UNION: u8 = 94
+pub const TK_KW_TYPEDEF: u8 = 95
+pub const TK_KW_GOTO: u8 = 96
+pub const TK_KW_AUTO: u8 = 97
+pub const TK_KW_NAMESPACE: u8 = 98
+pub const TK_KW_USING: u8 = 99
+pub const TK_KW_CLASS: u8 = 100
+pub const TK_KW_TEMPLATE: u8 = 101
+pub const TK_KW_TYPENAME: u8 = 102
+pub const TK_KW_PUBLIC: u8 = 103
+pub const TK_KW_PRIVATE: u8 = 104
+pub const TK_KW_PROTECTED: u8 = 105
+pub const TK_KW_VIRTUAL: u8 = 106
+pub const TK_KW_OVERRIDE: u8 = 107
+pub const TK_KW_FINAL: u8 = 108
+pub const TK_KW_OPERATOR: u8 = 109
+pub const TK_KW_NEW: u8 = 110
+pub const TK_KW_DELETE: u8 = 111
+pub const TK_KW_THIS: u8 = 112
+pub const TK_KW_NULLPTR: u8 = 113
+pub const TK_KW_NOEXCEPT: u8 = 114
+pub const TK_KW_TRY: u8 = 115
+pub const TK_KW_CATCH: u8 = 116
+pub const TK_KW_THROW: u8 = 117
+pub const TK_KW_STATIC_ASSERT: u8 = 118
+pub const TK_KW_ALIGNOF: u8 = 119
+pub const TK_KW_ALIGNAS: u8 = 120
+pub const TK_KW_DECLTYPE: u8 = 121
+pub const TK_KW_THREAD_LOCAL: u8 = 122
+pub const TK_KW_CONCEPT: u8 = 123
+pub const TK_KW_REQUIRES: u8 = 124
+pub const TK_KW_RESTRICT: u8 = 125
+pub const TK_KW_STATIC_CAST: u8 = 126
+pub const TK_KW_REINTERPRET_CAST: u8 = 127
+pub const TK_KW_CONST_CAST: u8 = 128
+
+// Integer literal suffix bitflags
+pub const SUF_NONE: u8 = 0
+pub const SUF_U: u8 = 1
+pub const SUF_L: u8 = 2
+pub const SUF_LL: u8 = 4
+pub const SUF_F: u8 = 8
+
+@derive(Copy)
+pub struct Loc {
+    file_id: u32,
+    line: u32,
+    col: u32,
+    offset: u64,
+    len: u64
+}
+
+@derive(Copy)
+pub struct Token {
+    kind: u8,
+    suffix: u8,
+    line_start: bool,
+    has_space: bool,
+    loc: Loc,
+    ival: u64,
+    fval_bits: u64,
+    text_off: u64,
+    text_len: u64
+}
+
+pub struct Diag {
+    is_error: bool,
+    loc: Loc,
+    msg: str
+}
+
+pub struct DiagSink {
+    items: Vec<Diag>,
+    error_count: u64
+}
+
+pub fn diag_sink_new() -> DiagSink {
+    DiagSink { items: Vec.new(), error_count: 0 }
+}
+
+pub fn diag_error(mut sink: DiagSink, loc: Loc, msg: str) {
+    sink.items.push(Diag { is_error: true, loc: loc, msg: msg.clone() })
+    sink.error_count += 1
+}
+
+pub fn diag_warn(mut sink: DiagSink, loc: Loc, msg: str) {
+    sink.items.push(Diag { is_error: false, loc: loc, msg: msg.clone() })
+}
+
+pub fn bytes_eq_str(buf: [u8], off: u64, len: u64, s: str) -> bool {
+    if len != s.len() || off + len > buf.len() { return false }
+    for i in 0..len {
+        if buf[off + i] != s.byte(i) { return false }
+    }
+    true
+}
+
+pub fn bytes_eq_slice(buf: [u8], a_off: u64, a_len: u64, b_off: u64, b_len: u64) -> bool {
+    if a_len != b_len || a_off + a_len > buf.len() || b_off + b_len > buf.len() { return false }
+    for i in 0..a_len {
+        if buf[a_off + i] != buf[b_off + i] { return false }
+    }
+    true
+}
+
+pub fn classify_keyword(buf: [u8], off: u64, len: u64, is_cxx: bool) -> u8 {
+    if len < 2 || len > 16 { return TK_IDENT }
+    let c0 = buf[off]
+    match c0 {
+        95 => {
+            if len == 5 && bytes_eq_str(buf, off, len, "_Bool") { return TK_KW_BOOL2 }
+            if len == 8 && bytes_eq_str(buf, off, len, "_Alignof") { return TK_KW_ALIGNOF }
+            if len == 8 && bytes_eq_str(buf, off, len, "_Alignas") { return TK_KW_ALIGNAS }
+            if len == 10 && bytes_eq_str(buf, off, len, "__restrict") { return TK_KW_RESTRICT }
+            if len == 13 && bytes_eq_str(buf, off, len, "_Thread_local") { return TK_KW_THREAD_LOCAL }
+            if len == 14 && bytes_eq_str(buf, off, len, "_Static_assert") { return TK_KW_STATIC_ASSERT }
+            TK_IDENT
+        },
+        97 => {
+            if len == 4 && bytes_eq_str(buf, off, len, "auto") { return TK_KW_AUTO }
+            if len == 7 && bytes_eq_str(buf, off, len, "alignof") { return TK_KW_ALIGNOF }
+            if len == 7 && bytes_eq_str(buf, off, len, "alignas") { return TK_KW_ALIGNAS }
+            TK_IDENT
+        },
+        98 => {
+            if len == 4 && bytes_eq_str(buf, off, len, "bool") { return TK_KW_BOOL }
+            if len == 5 && bytes_eq_str(buf, off, len, "break") { return TK_KW_BREAK }
+            TK_IDENT
+        },
+        99 => {
+            if len == 4 {
+                if bytes_eq_str(buf, off, len, "char") { return TK_KW_CHAR }
+                if bytes_eq_str(buf, off, len, "case") { return TK_KW_CASE }
+            } else if len == 5 {
+                if bytes_eq_str(buf, off, len, "const") { return TK_KW_CONST }
+                if is_cxx && bytes_eq_str(buf, off, len, "class") { return TK_KW_CLASS }
+                if is_cxx && bytes_eq_str(buf, off, len, "catch") { return TK_KW_CATCH }
+            } else if len == 7 && is_cxx && bytes_eq_str(buf, off, len, "concept") { return TK_KW_CONCEPT }
+            else if len == 8 && bytes_eq_str(buf, off, len, "continue") { return TK_KW_CONTINUE }
+            else if len == 9 && bytes_eq_str(buf, off, len, "constexpr") { return TK_KW_CONSTEXPR }
+            else if len == 10 && is_cxx && bytes_eq_str(buf, off, len, "const_cast") { return TK_KW_CONST_CAST }
+            TK_IDENT
+        },
+        100 => {
+            if len == 2 && bytes_eq_str(buf, off, len, "do") { return TK_KW_DO }
+            if len == 6 {
+                if bytes_eq_str(buf, off, len, "double") { return TK_KW_DOUBLE }
+                if is_cxx && bytes_eq_str(buf, off, len, "delete") { return TK_KW_DELETE }
+            } else if len == 7 && bytes_eq_str(buf, off, len, "default") { return TK_KW_DEFAULT }
+            else if len == 8 && is_cxx && bytes_eq_str(buf, off, len, "decltype") { return TK_KW_DECLTYPE }
+            TK_IDENT
+        },
+        101 => {
+            if len == 4 {
+                if bytes_eq_str(buf, off, len, "else") { return TK_KW_ELSE }
+                if bytes_eq_str(buf, off, len, "enum") { return TK_KW_ENUM }
+            } else if len == 6 && bytes_eq_str(buf, off, len, "extern") { return TK_KW_EXTERN }
+            TK_IDENT
+        },
+        102 => {
+            if len == 3 && bytes_eq_str(buf, off, len, "for") { return TK_KW_FOR }
+            if len == 5 {
+                if bytes_eq_str(buf, off, len, "float") { return TK_KW_FLOAT }
+                if bytes_eq_str(buf, off, len, "false") { return TK_KW_FALSE }
+                if is_cxx && bytes_eq_str(buf, off, len, "final") { return TK_KW_FINAL }
+            }
+            TK_IDENT
+        },
+        103 => {
+            if len == 4 && bytes_eq_str(buf, off, len, "goto") { return TK_KW_GOTO }
+            TK_IDENT
+        },
+        105 => {
+            if len == 2 && bytes_eq_str(buf, off, len, "if") { return TK_KW_IF }
+            if len == 3 && bytes_eq_str(buf, off, len, "int") { return TK_KW_INT }
+            if len == 6 && bytes_eq_str(buf, off, len, "inline") { return TK_KW_INLINE }
+            TK_IDENT
+        },
+        108 => {
+            if len == 4 && bytes_eq_str(buf, off, len, "long") { return TK_KW_LONG }
+            TK_IDENT
+        },
+        110 => {
+            if len == 3 && is_cxx && bytes_eq_str(buf, off, len, "new") { return TK_KW_NEW }
+            if len == 7 && bytes_eq_str(buf, off, len, "nullptr") { return TK_KW_NULLPTR }
+            if len == 8 && is_cxx && bytes_eq_str(buf, off, len, "noexcept") { return TK_KW_NOEXCEPT }
+            if len == 9 && is_cxx && bytes_eq_str(buf, off, len, "namespace") { return TK_KW_NAMESPACE }
+            TK_IDENT
+        },
+        111 => {
+            if len == 8 && is_cxx {
+                if bytes_eq_str(buf, off, len, "override") { return TK_KW_OVERRIDE }
+                if bytes_eq_str(buf, off, len, "operator") { return TK_KW_OPERATOR }
+            }
+            TK_IDENT
+        },
+        112 => {
+            if is_cxx {
+                if len == 6 && bytes_eq_str(buf, off, len, "public") { return TK_KW_PUBLIC }
+                if len == 7 && bytes_eq_str(buf, off, len, "private") { return TK_KW_PRIVATE }
+                if len == 9 && bytes_eq_str(buf, off, len, "protected") { return TK_KW_PROTECTED }
+            }
+            TK_IDENT
+        },
+        114 => {
+            if len == 6 && bytes_eq_str(buf, off, len, "return") { return TK_KW_RETURN }
+            if len == 8 {
+                if bytes_eq_str(buf, off, len, "register") { return TK_KW_REGISTER }
+                if bytes_eq_str(buf, off, len, "restrict") { return TK_KW_RESTRICT }
+                if is_cxx && bytes_eq_str(buf, off, len, "requires") { return TK_KW_REQUIRES }
+            } else if len == 16 && is_cxx && bytes_eq_str(buf, off, len, "reinterpret_cast") { return TK_KW_REINTERPRET_CAST }
+            TK_IDENT
+        },
+        115 => {
+            if len == 5 && bytes_eq_str(buf, off, len, "short") { return TK_KW_SHORT }
+            if len == 6 {
+                if bytes_eq_str(buf, off, len, "static") { return TK_KW_STATIC }
+                if bytes_eq_str(buf, off, len, "signed") { return TK_KW_SIGNED }
+                if bytes_eq_str(buf, off, len, "struct") { return TK_KW_STRUCT }
+                if bytes_eq_str(buf, off, len, "sizeof") { return TK_KW_SIZEOF }
+                if bytes_eq_str(buf, off, len, "switch") { return TK_KW_SWITCH }
+            } else if len == 11 && is_cxx && bytes_eq_str(buf, off, len, "static_cast") { return TK_KW_STATIC_CAST }
+            else if len == 13 && bytes_eq_str(buf, off, len, "static_assert") { return TK_KW_STATIC_ASSERT }
+            TK_IDENT
+        },
+        116 => {
+            if len == 3 && is_cxx && bytes_eq_str(buf, off, len, "try") { return TK_KW_TRY }
+            if len == 4 {
+                if bytes_eq_str(buf, off, len, "true") { return TK_KW_TRUE }
+                if is_cxx && bytes_eq_str(buf, off, len, "this") { return TK_KW_THIS }
+            } else if len == 5 && is_cxx && bytes_eq_str(buf, off, len, "throw") { return TK_KW_THROW }
+            else if len == 7 && bytes_eq_str(buf, off, len, "typedef") { return TK_KW_TYPEDEF }
+            else if len == 8 && is_cxx {
+                if bytes_eq_str(buf, off, len, "template") { return TK_KW_TEMPLATE }
+                if bytes_eq_str(buf, off, len, "typename") { return TK_KW_TYPENAME }
+            } else if len == 12 && bytes_eq_str(buf, off, len, "thread_local") { return TK_KW_THREAD_LOCAL }
+            TK_IDENT
+        },
+        117 => {
+            if len == 5 {
+                if bytes_eq_str(buf, off, len, "union") { return TK_KW_UNION }
+                if is_cxx && bytes_eq_str(buf, off, len, "using") { return TK_KW_USING }
+            } else if len == 8 && bytes_eq_str(buf, off, len, "unsigned") { return TK_KW_UNSIGNED }
+            TK_IDENT
+        },
+        118 => {
+            if len == 4 && bytes_eq_str(buf, off, len, "void") { return TK_KW_VOID }
+            if len == 7 && is_cxx && bytes_eq_str(buf, off, len, "virtual") { return TK_KW_VIRTUAL }
+            if len == 8 && bytes_eq_str(buf, off, len, "volatile") { return TK_KW_VOLATILE }
+            TK_IDENT
+        },
+        119 => {
+            if len == 5 && bytes_eq_str(buf, off, len, "while") { return TK_KW_WHILE }
+            TK_IDENT
+        },
+        _ => TK_IDENT
+    }
+}

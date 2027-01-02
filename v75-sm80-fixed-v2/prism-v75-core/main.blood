@@ -1,0 +1,427 @@
+// Prism v75 — Blood-First Multi-Language & Multi-Target Native Compiler
+// Languages: Blood (native), C89/99/11/23, C++98/11/17/23, CUDA (.cu -> PTX sm_80)
+// Targets: Linux x86_64 ELF64, macOS x86_64 Mach-O, Windows x86_64 PE32+/COFF, NVIDIA CUDA PTX 8.0 (sm_80+)
+// Drop-in CMake / GCC / Clang driver flags (-MD/-MMD/-MF/-MT/-MP, -I/-D/-isystem, -fPIC, -Wall, -dumpmachine, etc.)
+namespace prismv75
+
+priv fn write_file_new(path: str, data: [u8]) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateTrunc)?
+    try { std.sys.Fs.write_all(fd, data)? }
+    catch { std.sys.IoError { kind, path } => { std.sys.close_quiet(fd); fail std.sys.IoError { kind: kind, path: path } } }
+    std.sys.Fs.close(fd)?
+}
+
+priv fn write_err_str(s: str) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    std.sys.Stdio.write_err_bytes(b.view_of())?
+}
+
+priv fn write_out_str(s: str) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+priv fn bytes_match_at(src: [u8], pos: u64, pat: [u8]) -> bool {
+    let n = pat.len()
+    if pos + n > src.len() { return false }
+    let i: u64 = 0
+    while i < n {
+        if src[pos + i] != pat[i] { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn is_id_char(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+priv fn match_word_at(src: [u8], pos: u64, word: str) -> bool {
+    let wb = std.bytes.Bytes.new()
+    wb.push_str(word)
+    let pv = wb.view_of()
+    if !bytes_match_at(src, pos, pv) { return false }
+    if pos > 0 && is_id_char(src[pos - 1]) { return false }
+    let endp = pos + pv.len()
+    if endp < src.len() && is_id_char(src[endp]) { return false }
+    true
+}
+
+// Normalizes CUDA .cu qualifiers & built-in thread/block coordinates for Prism's C/C++ frontend
+priv fn normalize_cuda_source(src: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("long threadIdx_x(void); long threadIdx_y(void); long threadIdx_z(void);\n")
+    out.push_str("long blockIdx_x(void); long blockIdx_y(void); long blockIdx_z(void);\n")
+    out.push_str("long blockDim_x(void); long blockDim_y(void); long blockDim_z(void);\n")
+    out.push_str("long gridDim_x(void); void syncthreads(void); void syncwarp(void);\n")
+    out.push_str("double fma_f64(double a, double b, double c); double sqrt_f64(double a); double rsqrt_f32(double a);\n")
+    out.push_str("unsigned long shared_alloc(unsigned long slot, unsigned long bytes); unsigned long shared_alloc_extern(void); unsigned long shared_ptr(unsigned long slot);\n")
+    out.push_str("unsigned long shared_load_u32(unsigned long p); unsigned long shared_load_u64(unsigned long p); double shared_load_f32(unsigned long p); double shared_load_f64(unsigned long p);\n")
+    out.push_str("unsigned long shared_load_f16(unsigned long p); unsigned long shared_load_bf16(unsigned long p);\n")
+    out.push_str("void shared_store_u32(unsigned long p, unsigned long v); void shared_store_u64(unsigned long p, unsigned long v); void shared_store_f32(unsigned long p, double v); void shared_store_f64(unsigned long p, double v);\n")
+    out.push_str("void shared_store_f16(unsigned long p, unsigned long v); void shared_store_bf16(unsigned long p, unsigned long v);\n")
+    out.push_str("unsigned long atomicAdd(void *p, unsigned long v); unsigned long atomicAdd_s32(void *p, long v); unsigned long atomicAdd_u64(void *p, unsigned long v);\n")
+    out.push_str("double atomicAdd_f32(void *p, double v); double atomicAdd_f64(void *p, double v); unsigned long atomicSub(void *p, unsigned long v);\n")
+    out.push_str("unsigned long atomicMin(void *p, long v); unsigned long atomicMax(void *p, long v);\n")
+    out.push_str("unsigned long atomicAnd(void *p, unsigned long v); unsigned long atomicOr(void *p, unsigned long v); unsigned long atomicXor(void *p, unsigned long v);\n")
+    out.push_str("unsigned long atomicExch(void *p, unsigned long v); unsigned long atomicCAS(void *p, unsigned long cmp, unsigned long v);\n")
+    out.push_str("unsigned long atomicAdd_shared(unsigned long p, unsigned long v); double atomicAdd_shared_f32(unsigned long p, double v);\n")
+    out.push_str("unsigned long atomicMin_shared(unsigned long p, long v); unsigned long atomicMax_shared(unsigned long p, long v);\n")
+    out.push_str("unsigned long atomicExch_shared(unsigned long p, unsigned long v); unsigned long atomicCAS_shared(unsigned long p, unsigned long cmp, unsigned long v);\n")
+    out.push_str("unsigned long cvt_f16_f32(double x); double cvt_f32_f16(unsigned long h); unsigned long cvt_bf16_f32(double x); double cvt_f32_bf16(unsigned long h);\n")
+    out.push_str("unsigned long cvt_f16x2_f32(double a, double b); unsigned long cvt_bf16x2_f32(double a, double b);\n")
+    out.push_str("unsigned long f16_add(unsigned long a, unsigned long b); unsigned long f16_sub(unsigned long a, unsigned long b); unsigned long f16_mul(unsigned long a, unsigned long b); unsigned long f16_fma(unsigned long a, unsigned long b, unsigned long c);\n")
+    out.push_str("unsigned long bf16_add(unsigned long a, unsigned long b); unsigned long bf16_sub(unsigned long a, unsigned long b); unsigned long bf16_mul(unsigned long a, unsigned long b); unsigned long bf16_fma(unsigned long a, unsigned long b, unsigned long c);\n")
+    out.push_str("unsigned long f16x2_add(unsigned long a, unsigned long b); unsigned long f16x2_sub(unsigned long a, unsigned long b); unsigned long f16x2_mul(unsigned long a, unsigned long b); unsigned long f16x2_fma(unsigned long a, unsigned long b, unsigned long c);\n")
+    out.push_str("unsigned long bf16x2_add(unsigned long a, unsigned long b); unsigned long bf16x2_sub(unsigned long a, unsigned long b); unsigned long bf16x2_mul(unsigned long a, unsigned long b); unsigned long bf16x2_fma(unsigned long a, unsigned long b, unsigned long c);\n")
+    out.push_str("unsigned long mma_sync_m16n8k16_f32_f16(void *a, void *b, void *c); unsigned long mma_sync_m16n8k16_f32_bf16(void *a, void *b, void *c);\n")
+    out.push_str("unsigned long mma_sync_m16n8k16_f16_f16(void *a, void *b, void *c); unsigned long mma_sync_m16n8k8_f32_tf32(void *a, void *b, void *c);\n")
+    out.push_str("unsigned long ldmatrix_x4_m8n8(unsigned long smem_ptr, void *out_ptr);\n")
+    out.push_str("unsigned long wmma_mma_f32_f16_16x16x16(void *a, void *b, void *c, void *d);\n")
+    let n = src.len()
+    let i: u64 = 0
+    while i < n {
+        if match_word_at(src, i, "__global__") { i += 10; continue }
+        if match_word_at(src, i, "__device__") { i += 10; continue }
+        if match_word_at(src, i, "__host__") { i += 8; continue }
+        if match_word_at(src, i, "__shared__") { i += 10; continue }
+        if match_word_at(src, i, "__forceinline__") { i += 15; continue }
+        if match_word_at(src, i, "__restrict__") { i += 12; continue }
+        if match_word_at(src, i, "__syncthreads") { out.push_str("syncthreads"); i += 13; continue }
+        if match_word_at(src, i, "__syncwarp") { out.push_str("syncwarp"); i += 10; continue }
+        if match_word_at(src, i, "threadIdx.x") { out.push_str("threadIdx_x()"); i += 11; continue }
+        if match_word_at(src, i, "threadIdx.y") { out.push_str("threadIdx_y()"); i += 11; continue }
+        if match_word_at(src, i, "threadIdx.z") { out.push_str("threadIdx_z()"); i += 11; continue }
+        if match_word_at(src, i, "blockIdx.x") { out.push_str("blockIdx_x()"); i += 10; continue }
+        if match_word_at(src, i, "blockIdx.y") { out.push_str("blockIdx_y()"); i += 10; continue }
+        if match_word_at(src, i, "blockIdx.z") { out.push_str("blockIdx_z()"); i += 10; continue }
+        if match_word_at(src, i, "blockDim.x") { out.push_str("blockDim_x()"); i += 10; continue }
+        if match_word_at(src, i, "blockDim.y") { out.push_str("blockDim_y()"); i += 10; continue }
+        if match_word_at(src, i, "blockDim.z") { out.push_str("blockDim_z()"); i += 10; continue }
+        if match_word_at(src, i, "gridDim.x") { out.push_str("gridDim_x()"); i += 9; continue }
+        // Host CUDA kernel launch syntax: kernel<<<grid, block>>>(args...) -> kernel(args...)
+        if i + 2 < n && src[i] == 60 && src[i + 1] == 60 && src[i + 2] == 60 {
+            i += 3
+            while i + 2 < n && !(src[i] == 62 && src[i + 1] == 62 && src[i + 2] == 62) { i += 1 }
+            if i + 2 < n { i += 3 }
+            continue
+        }
+        out.push_byte(src[i])
+        i += 1
+    }
+    out
+}
+
+priv fn str_slice_from(s: str, off: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    let v = b.view_of()
+    let res = std.bytes.Bytes.new()
+    let i = off
+    while i < v.len() {
+        res.push_byte(v[i])
+        i += 1
+    }
+    res.to_str() ?? ""
+}
+
+
+priv fn push_c_escaped(mut out: std.bytes.Bytes, s: str) {
+    let bs = std.bytes.of_str(s)
+    for b in bs {
+        if b == 92 { out.push_str("\\\\") }
+        else if b == 34 { out.push_str("\\\"") }
+        else if b == 10 { out.push_str("\\n") }
+        else if b == 13 { out.push_str("\\r") }
+        else { out.push_byte(b) }
+    }
+}
+
+priv fn emit_cuda_host_bridge_c(m: IRModule, ptx_path: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("/* Auto-generated by Prism v75 - Host CUDA Driver API Bridge */\n")
+    out.push_str("#include \"prism_cuda_driver.h\"\n")
+    out.push_str("#include <stddef.h>\n\n")
+    out.push_str("const char *prism_kernel_ptx_path(void) { return \"")
+    push_c_escaped(mut out, ptx_path)
+    out.push_str("\"; }\n\n")
+    for f in m.funcs {
+        if f.name.starts_with("prism_dev_") { continue }
+        out.push_str("int prism_launch_")
+        out.push_str(f.name)
+        out.push_str("(PrismCudaCtx *ctx, PrismCudaModule *mod, unsigned int gx, unsigned int gy, unsigned int gz, unsigned int bx, unsigned int by, unsigned int bz, unsigned int smem_bytes, void **kernel_params) {\n")
+        out.push_str("    return prism_cuda_launch_named(ctx, mod, \"")
+        out.push_str(f.name)
+        out.push_str("\", gx, gy, gz, bx, by, bz, smem_bytes, kernel_params);\n")
+        out.push_str("}\n\n")
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            let opt_level: u8 = 0
+            let emit_pp: bool = false
+            let emit_ir: bool = false
+            let emit_ptx: bool = false
+            let emit_cubin: bool = false
+            let emit_cuda_bridge: bool = false
+            let compile_only: bool = false
+            let force_cxx: bool = false
+            let force_blood: bool = false
+            let force_cuda: bool = false
+            let input_paths: Vec<str> = Vec.new()
+            let output_path: str = "a.out"
+            let target_os: u8 = 0 // 0=linux-x64, 1=macos-x64, 2=windows-x64, 3=cuda-sm80
+            let cuda_arch: str = "sm_80"
+            let include_dirs: Vec<str> = Vec.new()
+            let defines: Vec<str> = Vec.new()
+            let dep_mode: bool = false
+            let dep_file: str = ""
+            let dep_target: str = ""
+
+            let i: u64 = 0
+            while i < args.len() {
+                let a = args[i]
+                if a == "--version" || a == "-v" {
+                    write_out_str("prism-v75 75.0.0 (Blood-first native compiler: Blood + C89-23 + C++98-23 + CUDA PTX sm_80; Linux ELF64 / macOS Mach-O / Windows PE64 / NVIDIA PTX 8.0)\n")?
+                    if a == "--version" { return 0 }
+                }
+                else if a == "-dumpmachine" {
+                    write_out_str("x86_64-pc-linux-gnu\n")?
+                    return 0
+                }
+                else if a == "-dumpversion" {
+                    write_out_str("75.0.0\n")?
+                    return 0
+                }
+                else if a == "--target=x86_64-linux-elf" || a == "--target=linux-x64" || a == "--target=x86_64-unknown-linux-gnu" { target_os = 0 }
+                else if a == "--target=x86_64-apple-darwin" || a == "--target=macos-x64" || a == "--target=darwin-x64" { target_os = 1 }
+                else if a == "--target=x86_64-pc-windows-msvc" || a == "--target=windows-x64" || a == "--target=win64" { target_os = 2 }
+                else if a == "--target=cuda-sm80" || a == "--target=ptx-sm80" || a == "--target=nvptx64" { target_os = 3; emit_ptx = true }
+                else if a == "--emit-ptx" || a == "-ptx" { target_os = 3; emit_ptx = true }
+                else if a == "--emit-cubin" || a == "-cubin" { target_os = 3; emit_ptx = true; emit_cubin = true }
+                else if a == "--emit-cuda-bridge" { target_os = 3; emit_ptx = true; emit_cuda_bridge = true }
+                else if a.starts_with("-arch=sm_") { target_os = 3; emit_ptx = true; cuda_arch = str_slice_from(a, 6) }
+                else if a.starts_with("--gpu-architecture=sm_") { target_os = 3; emit_ptx = true; cuda_arch = str_slice_from(a, 19) }
+                else if a.starts_with("--cuda-gpu-arch=sm_") { target_os = 3; emit_ptx = true; cuda_arch = str_slice_from(a, 16) }
+                else if a == "--lang=blood" { force_blood = true }
+                else if a == "-x" && i + 1 < args.len() {
+                    i += 1
+                    if args[i] == "blood" { force_blood = true }
+                    else if args[i] == "c++" || args[i] == "cpp" { force_cxx = true }
+                    else if args[i] == "cu" || args[i] == "cuda" { force_cuda = true; target_os = 3; emit_ptx = true }
+                }
+                else if a == "-c" { compile_only = true }
+                else if a == "-E" { emit_pp = true }
+                else if a == "--emit-ir" { emit_ir = true }
+                else if a == "-O0" { opt_level = 0 }
+                else if a == "-O1" || a == "-O2" || a == "-O3" || a == "-Os" || a == "-Ofast" || a == "-O" { opt_level = 1 }
+                else if a.starts_with("-std=c++") || a.starts_with("-std=gnu++") { force_cxx = true }
+                else if a.starts_with("-std=") { }
+                else if a == "-o" && i + 1 < args.len() { i += 1; output_path = args[i].clone() }
+                else if a.starts_with("-o") && a.len() > 2 { output_path = str_slice_from(a, 2) }
+                else if (a == "-I" || a == "-isystem") && i + 1 < args.len() { i += 1; include_dirs.push(args[i].clone()) }
+                else if a.starts_with("-I") && a.len() > 2 { include_dirs.push(str_slice_from(a, 2)) }
+                else if a == "-D" && i + 1 < args.len() { i += 1; defines.push(args[i].clone()) }
+                else if a.starts_with("-D") && a.len() > 2 { defines.push(str_slice_from(a, 2)) }
+                else if a == "-MD" || a == "-MMD" { dep_mode = true }
+                else if a == "-MF" && i + 1 < args.len() { i += 1; dep_file = args[i].clone(); dep_mode = true }
+                else if a == "-MT" && i + 1 < args.len() { i += 1; dep_target = args[i].clone() }
+                else if a == "-MP" { }
+                else if a == "-L" || a == "-l" || a == "-U" { if i + 1 < args.len() { i += 1 } }
+                else if a.starts_with("-W") || a.starts_with("-f") || a.starts_with("-m") || a.starts_with("-g")
+                     || a.starts_with("-L") || a.starts_with("-l") || a.starts_with("-U")
+                     || a == "-pthread" || a == "-pipe" || a == "-shared" || a == "-static" || a == "-rdynamic"
+                     || a == "-pedantic" || a == "-ansi" { }
+                else if a.starts_with("-") { }
+                else { input_paths.push(a.clone()) }
+                i += 1
+            }
+
+            if input_paths.len() == 0 {
+                write_err_str("usage: prism-v75 [--version] [--target=linux-x64|macos-x64|windows-x64|cuda-sm80] [-arch=sm_80] [--lang=blood] [-c|-E|--emit-ir|--emit-ptx] [-O0|-O1] <input.blood|.c|.cpp|.cu ...> -o <out>\n")?
+                return 2
+            }
+
+            if output_path.ends_with(".ptx") { target_os = 3; emit_ptx = true }
+            if output_path.ends_with(".cubin") { target_os = 3; emit_ptx = true; emit_cubin = true }
+            let is_cuda_file = force_cuda || input_paths[0].ends_with(".cu")
+            if is_cuda_file && target_os == 0 { target_os = 3; emit_ptx = true }
+            let is_blood = force_blood || input_paths[0].ends_with(".blood")
+            let sink = diag_sink_new()
+            let ir_mod = ir_module_new()
+
+            if is_blood {
+                let b_srcs: Vec<std.bytes.Bytes> = Vec.new()
+                for ip in input_paths {
+                    b_srcs.push(std.sys.Fs.read_regular_bounded(ip, 67108864)?)
+                }
+                ir_mod = compile_blood_sources(b_srcs, mut sink)
+                if sink.error_count > 0 {
+                    for d in sink.items {
+                        write_err_str("prism-v75: error: ")?
+                        write_err_str(d.msg)?
+                        write_err_str("\n")?
+                    }
+                    return 1
+                }
+            } else {
+                let input_path = input_paths[0].clone()
+                let raw_bytes = std.sys.Fs.read_regular_bounded(input_path, 67108864)?
+                let src_bytes = if is_cuda_file { normalize_cuda_source(raw_bytes.view_of()) } else { raw_bytes }
+                let is_cxx = force_cxx || is_cuda_file || input_path.ends_with(".cpp") || input_path.ends_with(".cc") || input_path.ends_with(".cxx")
+                let needs_pp = emit_pp || defines.len() > 0
+                if !needs_pp {
+                    let sv = src_bytes.view_of()
+                    let slen = sv.len()
+                    let si: u64 = 0
+                    while si < slen {
+                        let ch = sv[si]
+                        if ch == 35 || (ch == 95 && si + 1 < slen && sv[si + 1] == 95) { needs_pp = true; break }
+                        si += 1
+                    }
+                }
+                let tok_vec: Vec<Token> = Vec.new()
+                let tok_pool = std.bytes.Bytes.new()
+                let use_src_pool = false
+                if needs_pp {
+                    let pp = pp_state_new(is_cxx, include_dirs)
+                    for d in defines { pp_define_cli(mut pp, d, "1", mut sink) }
+                    let pp_out = preprocess_unit(mut pp, src_bytes.view_of(), 0, mut sink)
+                    if !pp_out.ok || sink.error_count > 0 {
+                        for d in sink.items {
+                            write_err_str("prism-v75: error: ")?
+                            write_err_str(d.msg)?
+                            write_err_str("\n")?
+                        }
+                        return 1
+                    }
+                    tok_vec = pp_out.tokens
+                    tok_pool = pp_out.pool
+                } else {
+                    let lr = lex_source(src_bytes.view_of(), 0, is_cxx, mut sink)
+                    tok_vec = lr.tokens
+                    if lr.buf.view_of().len() > 0 { tok_pool = lr.buf } else { use_src_pool = true }
+                    if sink.error_count > 0 {
+                        for d in sink.items {
+                            write_err_str("prism-v75: error: ")?
+                            write_err_str(d.msg)?
+                            write_err_str("\n")?
+                        }
+                        return 1
+                    }
+                }
+
+                if emit_pp {
+                    let txt = std.bytes.Bytes.new()
+                    let pool = tok_pool.view_of()
+                    for t in tok_vec {
+                        if t.kind == TK_EOF { break }
+                        if t.line_start { txt.push_byte(10) } else if t.has_space { txt.push_byte(32) }
+                        txt.push_bytes(pool[t.text_off..(t.text_off + t.text_len)])
+                    }
+                    txt.push_byte(10)
+                    write_file_new(output_path, txt.view_of())?
+                    return 0
+                }
+
+                ir_mod = if use_src_pool {
+                    parse_translation_unit(move src_bytes, move tok_vec, mut sink)
+                } else {
+                    parse_translation_unit(move tok_pool, move tok_vec, mut sink)
+                }
+                if sink.error_count > 0 {
+                    for d in sink.items {
+                        write_err_str("prism-v75: error: ")?
+                        write_err_str(d.msg)?
+                        write_err_str("\n")?
+                    }
+                    return 1
+                }
+            }
+
+            // Write CMake/Make .d dependency file when -MD/-MMD/-MF is requested
+            if dep_mode && dep_file.len() > 0 {
+                let dtxt = std.bytes.Bytes.new()
+                if dep_target.len() > 0 { dtxt.push_str(dep_target) } else { dtxt.push_str(output_path) }
+                dtxt.push_str(": ")
+                dtxt.push_str(input_paths[0])
+                dtxt.push_byte(10)
+                write_file_new(dep_file, dtxt.view_of())?
+            }
+
+            let is_obj_out = compile_only || output_path.ends_with(".o") || output_path.ends_with(".obj")
+            if !is_obj_out && !emit_ir && !emit_ptx && target_os != 3 {
+                ir_gc_unreachable_funcs(mut ir_mod)
+            }
+            ir_optimize(mut ir_mod, opt_level)
+
+            if emit_ir {
+                let dump = ir_dump_text(ir_mod)
+                write_file_new(output_path, dump.view_of())?
+                return 0
+            }
+
+            if emit_ptx || target_os == 3 {
+                let ptx = codegen_cuda_ptx_sm80(ir_mod, cuda_arch)
+                if emit_cubin {
+                    let ptx_b = std.bytes.Bytes.new()
+                    ptx_b.push_str(output_path)
+                    ptx_b.push_str(".ptx")
+                    let ptx_path = ptx_b.to_str() ?? "prism_tmp.ptx"
+                    write_file_new(ptx_path, ptx.view_of())?
+                    let arch_b = std.bytes.Bytes.new()
+                    arch_b.push_str("-arch=")
+                    arch_b.push_str(cuda_arch)
+                    let arch_arg = arch_b.to_str() ?? "-arch=sm_80"
+                    try {
+                        let cmd = std.sys.command("ptxas"); cmd.args.push(arch_arg); cmd.args.push(ptx_path); cmd.args.push("-o"); cmd.args.push(output_path)
+                        let _out = std.sys.Process.run(cmd)?
+                    } catch {
+                        std.sys.Nonzero { .. } => { write_err_str("prism: ptxas failed assembling PTX\n")?; return 1 }
+                        std.sys.IoError { .. } => { write_err_str("prism: ptxas not found in PATH (PTX saved to .ptx)\n")?; return 1 }
+                    }
+                    return 0
+                }
+                write_file_new(output_path, ptx.view_of())?
+                if emit_cuda_bridge {
+                    let hb = std.bytes.Bytes.new()
+                    hb.push_str(output_path)
+                    hb.push_str(".host.c")
+                    let host_path = hb.to_str() ?? "prism_kernel.host.c"
+                    let host_c = emit_cuda_host_bridge_c(ir_mod, output_path)
+                    write_file_new(host_path, host_c.view_of())?
+                }
+                return 0
+            }
+
+            if is_obj_out {
+                let obj = if target_os == 1 {
+                    codegen_macos_macho_obj(ir_mod)
+                } else if target_os == 2 {
+                    codegen_windows_coff_obj(ir_mod)
+                } else {
+                    codegen_linux_elf64(ir_mod)
+                }
+                write_file_new(output_path, obj.view_of())?
+            } else {
+                let exe = if target_os == 1 {
+                    codegen_macos_macho_exec(ir_mod)
+                } else if target_os == 2 {
+                    codegen_windows_pe64_exec(ir_mod)
+                } else {
+                    codegen_linux_elf64_exec(ir_mod)
+                }
+                write_file_new(output_path, exe.view_of())?
+            }
+            0
+        } catch {
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

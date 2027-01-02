@@ -1,0 +1,87 @@
+--- a/prism-v75-core/codegen_ptx.blood
++++ b/prism-v75-core/codegen_ptx.blood
+@@ -203,7 +203,11 @@
+         ptx_rd(mut out, addr)
+         out.push_str("], %tmp_f0;\n    cvt.f64.f32 ")
+         ptx_fd(mut out, dst)
+-        out.push_str(", %tmp_f1;\n")
++        out.push_str(", %tmp_f1;\n    mov.b64 ")
++        ptx_rd(mut out, dst)
++        out.push_str(", ")
++        ptx_fd(mut out, dst)
++        out.push_str(";\n")
+         return
+     }
+     if is_64 {
+@@ -551,13 +555,21 @@
+                         ptx_rd(mut out, inst.a)
+                         out.push_str("];\n    cvt.f64.f32 ")
+                         ptx_fd(mut out, inst.dst)
+-                        out.push_str(", %tmp_f0;\n")
++                        out.push_str(", %tmp_f0;\n    mov.b64 ")
++                        ptx_rd(mut out, inst.dst)
++                        out.push_str(", ")
++                        ptx_fd(mut out, inst.dst)
++                        out.push_str(";\n")
+                     } else if inst.ty == TY_F64.to_u32() {
+                         out.push_str("    ld.global.f64 ")
+                         ptx_fd(mut out, inst.dst)
+                         out.push_str(", [")
+                         ptx_rd(mut out, inst.a)
+-                        out.push_str("];\n")
++                        out.push_str("];\n    mov.b64 ")
++                        ptx_rd(mut out, inst.dst)
++                        out.push_str(", ")
++                        ptx_fd(mut out, inst.dst)
++                        out.push_str(";\n")
+                     } else if inst.ty == TY_I32.to_u32() {
+                         out.push_str("    ld.global.s32 %tmp_r0, [")
+                         ptx_rd(mut out, inst.a)
+@@ -754,7 +766,11 @@
+                         ptx_rd(mut out, inst.args[0])
+                         out.push_str("];\n    cvt.f64.f32 ")
+                         ptx_fd(mut out, inst.dst)
+-                        out.push_str(", %tmp_f0;\n")
++                        out.push_str(", %tmp_f0;\n    mov.b64 ")
++                        ptx_rd(mut out, inst.dst)
++                        out.push_str(", ")
++                        ptx_fd(mut out, inst.dst)
++                        out.push_str(";\n")
+                     }
+                     else if cn == "shared_load_f64" && inst.args.len() >= 1 {
+                         out.push_str("    ld.shared.f64 ")
+@@ -880,7 +896,11 @@
+                         ptx_unpack_b16(mut out, "%tmp_h0", inst.args[0])
+                         out.push_str("    cvt.f32.f16 %tmp_f0, %tmp_h0;\n    cvt.f64.f32 ")
+                         ptx_fd(mut out, inst.dst)
+-                        out.push_str(", %tmp_f0;\n")
++                        out.push_str(", %tmp_f0;\n    mov.b64 ")
++                        ptx_rd(mut out, inst.dst)
++                        out.push_str(", ")
++                        ptx_fd(mut out, inst.dst)
++                        out.push_str(";\n")
+                     }
+                     else if cn == "cvt_bf16_f32" && inst.args.len() >= 1 {
+                         out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+@@ -892,7 +912,11 @@
+                         ptx_unpack_b16(mut out, "%tmp_h0", inst.args[0])
+                         out.push_str("    cvt.f32.bf16 %tmp_f0, %tmp_h0;\n    cvt.f64.f32 ")
+                         ptx_fd(mut out, inst.dst)
+-                        out.push_str(", %tmp_f0;\n")
++                        out.push_str(", %tmp_f0;\n    mov.b64 ")
++                        ptx_rd(mut out, inst.dst)
++                        out.push_str(", ")
++                        ptx_fd(mut out, inst.dst)
++                        out.push_str(";\n")
+                     }
+                     else if cn == "cvt_f16x2_f32" && inst.args.len() >= 2 {
+                         out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+@@ -1028,7 +1052,7 @@
+                     }
+                     else if (cn == "rsqrt" || cn == "rsqrt_f32" || cn == "rsqrtf") && inst.args.len() >= 1 {
+                         out.push_str("    cvt.rn.f32.f64 %tmp_f0, "); ptx_fd(mut out, inst.args[0])
+-                        out.push_str(";\n    rsqrt.approx.f32 %tmp_f0, %tmp_f0;\n    cvt.f64.f32 "); ptx_fd(mut out, inst.dst); out.push_str(", %tmp_f0;\n")
++                        out.push_str(";\n    rsqrt.approx.f32 %tmp_f0, %tmp_f0;\n    cvt.f64.f32 "); ptx_fd(mut out, inst.dst); out.push_str(", %tmp_f0;\n    mov.b64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.dst); out.push_str(";\n")
+                     }
+                     else {
+                         out.push_str("    // device call: "); out.push_str(cn); out.push_byte(10)

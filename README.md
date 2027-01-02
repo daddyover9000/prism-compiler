@@ -1,3 +1,11 @@
+# Prism compiler — v75 SM80 Fixed v2
+
+**Latest public source preview:** [Prism v75 SM80 Fixed v2](v75-sm80-fixed-v2/README.md) · [A100 benchmarks](v75-sm80-fixed-v2/BENCHMARKS.md) · [SM80 parity evidence](v75-sm80-fixed-v2/sm80_parity_log_v2.txt).
+
+The latest update fixes PTX register synchronization. Gemini reported 10/10 raw SM80 assemblies and 23.3–31.4× faster PTX emit + ptxas versus nvcc -O2 on four small A100 workloads. It is not a claim of full CUDA or FTLC compatibility. Prior v72 source and independent verification remain below.
+
+---
+
 # Prism compiler — v72 source preview
 
 A Blood-language compiler project derived from ideas and work around [FTLC](https://github.com/rysana-os/ftlc). This release publishes the exact v72 Blood compiler source and the historical Gemini v71 benchmark, plus an independently reproduced Linux build/test and a new v72 benchmark. **It is a source preview, not a claim of a complete standards-conforming or drop-in FTLC replacement.**

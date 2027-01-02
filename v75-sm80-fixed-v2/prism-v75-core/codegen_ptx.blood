@@ -1,0 +1,1080 @@
+// Prism v75 - Native NVIDIA SM80 PTX 8.0 GPU Backend (Pure Blood, zero nvcc required for PTX)
+// Emits valid PTX 8.0 (.target sm_80, .address_size 64) directly from PrismIR v3.
+// Supports:
+//   - .shared static & module-scope .extern .shared dynamic memory, direct shared-space addressing
+//   - bar.sync / bar.warp.sync synchronization primitives
+//   - atom.global / atom.shared atomic operations (add/sub/min/max/and/or/xor/exch/cas)
+//   - f16, bf16, f16x2, bf16x2 scalar/packed-vector types with .b16/.b32 bit-carriers
+//   - SM80 bf16/bf16x2 lowering via f32 (native bf16 arithmetic gated to sm_90+)
+//   - Tensor Core MMA (mma.sync.aligned.m16n8k16, m16n8k8 tf32 with cvt.rna.tf32.f32),
+//     lane-indexed addressing, ldmatrix.x4, and WMMA m16n16k16 (.f32.f32)
+//   - Typed memory load/store widths (b8/u8/s8, b16/u16/s16/f16/bf16, u32/s32/f32/f16x2/bf16x2, u64/f64)
+//   - Dedicated %tmp_* scratch register pools completely disjoint from live IR vregs
+namespace prismv75
+
+priv fn ptx_push_u64(mut out: std.bytes.Bytes, v: u64) {
+    if v == 0 { out.push_byte(48); return }
+    let digits: Vec<u8> = Vec.new()
+    let cur = v
+    while cur > 0 {
+        digits.push((48 + (cur % 10)).to_u8())
+        cur = cur / 10
+    }
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        out.push_byte(digits[i])
+    }
+}
+
+priv fn ptx_push_hex64(mut out: std.bytes.Bytes, v: u64) {
+    out.push_str("0x")
+    let shift: u64 = 60
+    let k: u64 = 0
+    while k < 16 {
+        let nib = ((v >> shift) & 15).to_u8()
+        if nib < 10 { out.push_byte(48 + nib) } else { out.push_byte(87 + nib) }
+        if shift >= 4 { shift -= 4 }
+        k += 1
+    }
+}
+
+priv fn ptx_rd(mut out: std.bytes.Bytes, v: u32) {
+    out.push_str("%rd")
+    ptx_push_u64(mut out, v.to_u64())
+}
+
+priv fn ptx_fd(mut out: std.bytes.Bytes, v: u32) {
+    out.push_str("%fd")
+    ptx_push_u64(mut out, v.to_u64())
+}
+
+priv fn ptx_is_float_ty(ty: u32) -> bool {
+    ty == TY_F32.to_u32() || ty == TY_F64.to_u32()
+}
+
+priv fn ptx_is_half_ty(ty: u32) -> bool {
+    ty == TY_F16.to_u32() || ty == TY_BF16.to_u32()
+}
+
+priv fn ptx_is_half2_ty(ty: u32) -> bool {
+    ty == TY_F16X2.to_u32() || ty == TY_BF16X2.to_u32()
+}
+
+priv fn ptx_is_hopper(arch_name: str) -> bool {
+    arch_name.starts_with("sm_90") || arch_name.starts_with("sm_100") || arch_name.starts_with("sm_120")
+}
+
+priv fn ptx_find_const_imm(f: IRFunc, vreg: u32) -> u64 {
+    for bb in f.blocks {
+        for inst in bb.insts {
+            if !inst.dead && inst.dst == vreg && inst.op == IR_CONST_INT {
+                return inst.imm
+            }
+        }
+    }
+    0
+}
+
+priv fn ptx_shared_has_extern(f: IRFunc) -> bool {
+    for bb in f.blocks {
+        for inst in bb.insts {
+            if !inst.dead && inst.op == IR_CALL && inst.callee == "shared_alloc_extern" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn ptx_module_has_extern_shared(m: IRModule) -> bool {
+    for f in m.funcs {
+        if ptx_shared_has_extern(f) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ptx_emit_shared_decls(mut out: std.bytes.Bytes, f: IRFunc) {
+    let seen_slots: Vec<u64> = Vec.new()
+    for bb in f.blocks {
+        for inst in bb.insts {
+            if !inst.dead && inst.op == IR_CALL && inst.callee == "shared_alloc" && inst.args.len() >= 2 {
+                let slot = ptx_find_const_imm(f, inst.args[0])
+                let nbytes = ptx_find_const_imm(f, inst.args[1])
+                let dup = false
+                for s in seen_slots {
+                    if s == slot { dup = true }
+                }
+                if !dup {
+                    seen_slots.push(slot)
+                    let sz = if nbytes > 0 { nbytes } else { 256 }
+                    out.push_str("    .shared .align 16 .b8 __shared_")
+                    ptx_push_u64(mut out, slot)
+                    out.push_str("[")
+                    ptx_push_u64(mut out, sz)
+                    out.push_str("];\n")
+                }
+            }
+        }
+    }
+}
+
+priv fn ptx_last_inst_is_ret(f: IRFunc) -> bool {
+    let nb = f.blocks.len()
+    if nb == 0 { return false }
+    let bi = nb
+    while bi > 0 {
+        bi -= 1
+        let bb = f.blocks[bi]
+        let ni = bb.insts.len()
+        while ni > 0 {
+            ni -= 1
+            let inst = bb.insts[ni]
+            if !inst.dead {
+                return inst.op == IR_RET
+            }
+        }
+    }
+    false
+}
+
+// Bit-carrier helpers: move raw .b16/.b32 payloads in/out of %rd<v> without lossy integer cvt
+priv fn ptx_unpack_b16(mut out: std.bytes.Bytes, dst_h: str, src_rd: u32) {
+    out.push_str("    mov.b64 {%tmp_r20, %tmp_r21}, ")
+    ptx_rd(mut out, src_rd)
+    out.push_str(";\n    mov.b32 {")
+    out.push_str(dst_h)
+    out.push_str(", %tmp_h15}, %tmp_r20;\n")
+}
+
+priv fn ptx_pack_b16(mut out: std.bytes.Bytes, dst_rd: u32, src_h: str) {
+    out.push_str("    mov.b16 %tmp_h15, 0;\n    mov.b32 %tmp_r20, {")
+    out.push_str(src_h)
+    out.push_str(", %tmp_h15};\n    mov.b32 %tmp_r21, 0;\n    mov.b64 ")
+    ptx_rd(mut out, dst_rd)
+    out.push_str(", {%tmp_r20, %tmp_r21};\n")
+}
+
+priv fn ptx_unpack_b32(mut out: std.bytes.Bytes, dst_r: str, src_rd: u32) {
+    out.push_str("    mov.b64 {")
+    out.push_str(dst_r)
+    out.push_str(", %tmp_r21}, ")
+    ptx_rd(mut out, src_rd)
+    out.push_str(";\n")
+}
+
+priv fn ptx_pack_b32(mut out: std.bytes.Bytes, dst_rd: u32, src_r: str) {
+    out.push_str("    mov.b32 %tmp_r21, 0;\n    mov.b64 ")
+    ptx_rd(mut out, dst_rd)
+    out.push_str(", {")
+    out.push_str(src_r)
+    out.push_str(", %tmp_r21};\n")
+}
+
+priv fn ptx_emit_atomic(mut out: std.bytes.Bytes, space: str, op_name: str, ty_name: str, dst: u32, addr: u32, val: u32, cmp_reg: u32, is_cas: bool, is_f32: bool, is_f64: bool, is_64: bool, is_signed_32: bool) {
+    if is_f64 {
+        out.push_str("    atom.")
+        out.push_str(space)
+        out.push_str(".")
+        out.push_str(op_name)
+        out.push_str(".f64 ")
+        ptx_fd(mut out, dst)
+        out.push_str(", [")
+        ptx_rd(mut out, addr)
+        out.push_str("], ")
+        ptx_fd(mut out, val)
+        out.push_str(";\n    mov.b64 ")
+        ptx_rd(mut out, dst)
+        out.push_str(", ")
+        ptx_fd(mut out, dst)
+        out.push_str(";\n")
+        return
+    }
+    if is_f32 {
+        out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+        ptx_fd(mut out, val)
+        out.push_str(";\n    atom.")
+        out.push_str(space)
+        out.push_str(".")
+        out.push_str(op_name)
+        out.push_str(".f32 %tmp_f1, [")
+        ptx_rd(mut out, addr)
+        out.push_str("], %tmp_f0;\n    cvt.f64.f32 ")
+        ptx_fd(mut out, dst)
+        out.push_str(", %tmp_f1;\n    mov.b64 ")
+        ptx_rd(mut out, dst)
+        out.push_str(", ")
+        ptx_fd(mut out, dst)
+        out.push_str(";\n")
+        return
+    }
+    if is_64 {
+        out.push_str("    atom.")
+        out.push_str(space)
+        out.push_str(".")
+        out.push_str(op_name)
+        out.push_str(".")
+        out.push_str(ty_name)
+        out.push_str(" ")
+        ptx_rd(mut out, dst)
+        out.push_str(", [")
+        ptx_rd(mut out, addr)
+        out.push_str("], ")
+        if is_cas {
+            ptx_rd(mut out, cmp_reg)
+            out.push_str(", ")
+        }
+        ptx_rd(mut out, val)
+        out.push_str(";\n")
+        return
+    }
+    // 32-bit integer / bitfield atomic (uses dedicated %tmp_r* scratch registers)
+    out.push_str("    cvt.u32.u64 %tmp_r0, ")
+    ptx_rd(mut out, val)
+    out.push_str(";\n")
+    if is_cas {
+        out.push_str("    cvt.u32.u64 %tmp_r1, ")
+        ptx_rd(mut out, cmp_reg)
+        out.push_str(";\n")
+    }
+    out.push_str("    atom.")
+    out.push_str(space)
+    out.push_str(".")
+    out.push_str(op_name)
+    out.push_str(".")
+    out.push_str(ty_name)
+    out.push_str(" %tmp_r2, [")
+    ptx_rd(mut out, addr)
+    out.push_str("], ")
+    if is_cas {
+        out.push_str("%tmp_r1, ")
+    }
+    if is_signed_32 {
+        out.push_str("%tmp_r0;\n    cvt.s64.s32 ")
+    } else {
+        out.push_str("%tmp_r0;\n    cvt.u64.u32 ")
+    }
+    ptx_rd(mut out, dst)
+    out.push_str(", %tmp_r2;\n")
+}
+
+priv fn ptx_emit_half_binop(mut out: std.bytes.Bytes, op_mnem: str, ty_mnem: str, dst: u32, a: u32, b: u32, is_vec2: bool, is_bf16: bool, is_hopper: bool) {
+    if is_bf16 && !is_hopper {
+        // SM80 lowering: compute bf16 / bf16x2 arithmetic via f32 conversion
+        let fop: str = if op_mnem == "add" || op_mnem == "add.rn" { "add.rn.f32" }
+                       else if op_mnem == "sub" || op_mnem == "sub.rn" { "sub.rn.f32" }
+                       else { "mul.rn.f32" }
+        if is_vec2 {
+            ptx_unpack_b32(mut out, "%tmp_r0", a)
+            ptx_unpack_b32(mut out, "%tmp_r1", b)
+            out.push_str("    mov.b32 {%tmp_h0, %tmp_h1}, %tmp_r0;\n")
+            out.push_str("    mov.b32 {%tmp_h2, %tmp_h3}, %tmp_r1;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f0, %tmp_h0;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f1, %tmp_h2;\n")
+            out.push_str("    "); out.push_str(fop); out.push_str(" %tmp_f2, %tmp_f0, %tmp_f1;\n")
+            out.push_str("    cvt.rn.bf16.f32 %tmp_h4, %tmp_f2;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f3, %tmp_h1;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f4, %tmp_h3;\n")
+            out.push_str("    "); out.push_str(fop); out.push_str(" %tmp_f5, %tmp_f3, %tmp_f4;\n")
+            out.push_str("    cvt.rn.bf16.f32 %tmp_h5, %tmp_f5;\n")
+            out.push_str("    mov.b32 %tmp_r2, {%tmp_h4, %tmp_h5};\n")
+            ptx_pack_b32(mut out, dst, "%tmp_r2")
+        } else {
+            ptx_unpack_b16(mut out, "%tmp_h0", a)
+            ptx_unpack_b16(mut out, "%tmp_h1", b)
+            out.push_str("    cvt.f32.bf16 %tmp_f0, %tmp_h0;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f1, %tmp_h1;\n")
+            out.push_str("    "); out.push_str(fop); out.push_str(" %tmp_f2, %tmp_f0, %tmp_f1;\n")
+            out.push_str("    cvt.rn.bf16.f32 %tmp_h2, %tmp_f2;\n")
+            ptx_pack_b16(mut out, dst, "%tmp_h2")
+        }
+        return
+    }
+    if is_vec2 {
+        ptx_unpack_b32(mut out, "%tmp_r0", a)
+        ptx_unpack_b32(mut out, "%tmp_r1", b)
+        out.push_str("    ")
+        out.push_str(op_mnem)
+        out.push_str(".")
+        out.push_str(ty_mnem)
+        out.push_str(" %tmp_r2, %tmp_r0, %tmp_r1;\n")
+        ptx_pack_b32(mut out, dst, "%tmp_r2")
+    } else {
+        ptx_unpack_b16(mut out, "%tmp_h0", a)
+        ptx_unpack_b16(mut out, "%tmp_h1", b)
+        out.push_str("    ")
+        out.push_str(op_mnem)
+        out.push_str(".")
+        out.push_str(ty_mnem)
+        out.push_str(" %tmp_h2, %tmp_h0, %tmp_h1;\n")
+        ptx_pack_b16(mut out, dst, "%tmp_h2")
+    }
+}
+
+priv fn ptx_emit_half_fma(mut out: std.bytes.Bytes, ty_mnem: str, dst: u32, a: u32, b: u32, c: u32, is_vec2: bool, is_bf16: bool, is_hopper: bool) {
+    if is_bf16 && !is_hopper {
+        // SM80 lowering: compute bf16 / bf16x2 FMA via f32 conversion
+        if is_vec2 {
+            ptx_unpack_b32(mut out, "%tmp_r0", a)
+            ptx_unpack_b32(mut out, "%tmp_r1", b)
+            ptx_unpack_b32(mut out, "%tmp_r2", c)
+            out.push_str("    mov.b32 {%tmp_h0, %tmp_h1}, %tmp_r0;\n")
+            out.push_str("    mov.b32 {%tmp_h2, %tmp_h3}, %tmp_r1;\n")
+            out.push_str("    mov.b32 {%tmp_h4, %tmp_h5}, %tmp_r2;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f0, %tmp_h0;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f1, %tmp_h2;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f2, %tmp_h4;\n")
+            out.push_str("    fma.rn.f32 %tmp_f3, %tmp_f0, %tmp_f1, %tmp_f2;\n")
+            out.push_str("    cvt.rn.bf16.f32 %tmp_h6, %tmp_f3;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f4, %tmp_h1;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f5, %tmp_h3;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f6, %tmp_h5;\n")
+            out.push_str("    fma.rn.f32 %tmp_f7, %tmp_f4, %tmp_f5, %tmp_f6;\n")
+            out.push_str("    cvt.rn.bf16.f32 %tmp_h7, %tmp_f7;\n")
+            out.push_str("    mov.b32 %tmp_r3, {%tmp_h6, %tmp_h7};\n")
+            ptx_pack_b32(mut out, dst, "%tmp_r3")
+        } else {
+            ptx_unpack_b16(mut out, "%tmp_h0", a)
+            ptx_unpack_b16(mut out, "%tmp_h1", b)
+            ptx_unpack_b16(mut out, "%tmp_h2", c)
+            out.push_str("    cvt.f32.bf16 %tmp_f0, %tmp_h0;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f1, %tmp_h1;\n")
+            out.push_str("    cvt.f32.bf16 %tmp_f2, %tmp_h2;\n")
+            out.push_str("    fma.rn.f32 %tmp_f3, %tmp_f0, %tmp_f1, %tmp_f2;\n")
+            out.push_str("    cvt.rn.bf16.f32 %tmp_h3, %tmp_f3;\n")
+            ptx_pack_b16(mut out, dst, "%tmp_h3")
+        }
+        return
+    }
+    if is_vec2 {
+        ptx_unpack_b32(mut out, "%tmp_r0", a)
+        ptx_unpack_b32(mut out, "%tmp_r1", b)
+        ptx_unpack_b32(mut out, "%tmp_r2", c)
+        out.push_str("    fma.rn.")
+        out.push_str(ty_mnem)
+        out.push_str(" %tmp_r3, %tmp_r0, %tmp_r1, %tmp_r2;\n")
+        ptx_pack_b32(mut out, dst, "%tmp_r3")
+    } else {
+        ptx_unpack_b16(mut out, "%tmp_h0", a)
+        ptx_unpack_b16(mut out, "%tmp_h1", b)
+        ptx_unpack_b16(mut out, "%tmp_h2", c)
+        out.push_str("    fma.rn.")
+        out.push_str(ty_mnem)
+        out.push_str(" %tmp_h3, %tmp_h0, %tmp_h1, %tmp_h2;\n")
+        ptx_pack_b16(mut out, dst, "%tmp_h3")
+    }
+}
+
+priv fn ptx_emit_lane_addr(mut out: std.bytes.Bytes, dst_rd: str, base_reg: u32, stride_bytes: u64) {
+    out.push_str("    mov.u32 %tmp_r22, %laneid;\n    mul.wide.u32 %tmp_rd0, %tmp_r22, ")
+    ptx_push_u64(mut out, stride_bytes)
+    out.push_str(";\n    add.u64 ")
+    out.push_str(dst_rd)
+    out.push_str(", ")
+    ptx_rd(mut out, base_reg)
+    out.push_str(", %tmp_rd0;\n")
+}
+
+pub fn codegen_cuda_ptx_sm80(m: IRModule, arch_name: str) -> std.bytes.Bytes {
+    let eff_arch: str = if arch_name.len() > 0 { arch_name } else { "sm_80" }
+    let is_hopper = ptx_is_hopper(eff_arch)
+    let out = std.bytes.Bytes.new()
+    out.push_str("// Generated by Prism v75 - Native NVIDIA GPU PTX 8.0 Backend (Blood-first)\n")
+    out.push_str(".version 8.0\n")
+    out.push_str(".target ")
+    out.push_str(eff_arch)
+    out.push_str("\n.address_size 64\n\n")
+
+    // Module-scope .extern .shared declaration (required outside .entry by ptxas)
+    if ptx_module_has_extern_shared(m) {
+        out.push_str(".extern .shared .align 16 .b8 __shared_dyn[];\n\n")
+    }
+
+    for f in m.funcs {
+        let nparams = f.param_tys.len()
+        let is_dev_helper = f.name.starts_with("prism_dev_")
+        if is_dev_helper {
+            out.push_str(".func ")
+        } else {
+            out.push_str(".visible .entry ")
+        }
+        out.push_str(f.name)
+        out.push_str("(\n")
+        let pi: u64 = 0
+        while pi < nparams {
+            out.push_str("    .param .u64 p")
+            ptx_push_u64(mut out, pi)
+            if pi + 1 < nparams { out.push_str(",\n") } else { out.push_str("\n") }
+            pi += 1
+        }
+        out.push_str(")\n{\n")
+
+        let nregs: u64 = f.next_vreg.to_u64() + 16
+        if nregs < 24 { nregs = 24 }
+        // Live IR virtual registers (never touched by inline helpers)
+        out.push_str("    .reg .b64 %rd<")
+        ptx_push_u64(mut out, nregs)
+        out.push_str(">;\n")
+        out.push_str("    .reg .f64 %fd<")
+        ptx_push_u64(mut out, nregs)
+        out.push_str(">;\n")
+        // Dedicated scratch registers disjoint from IR vregs
+        out.push_str("    .reg .pred %tmp_p<8>;\n")
+        out.push_str("    .reg .b16 %tmp_h<16>;\n")
+        out.push_str("    .reg .b32 %tmp_r<24>;\n")
+        out.push_str("    .reg .b64 %tmp_rd<8>;\n")
+        out.push_str("    .reg .f32 %tmp_f<24>;\n")
+
+        if f.num_locals > 0 {
+            out.push_str("    .local .align 8 .b8 __local[")
+            ptx_push_u64(mut out, f.num_locals.to_u64() * 8)
+            out.push_str("];\n")
+        }
+        ptx_emit_shared_decls(mut out, f)
+        out.push_byte(10)
+
+        for bb in f.blocks {
+            out.push_str("BB_")
+            ptx_push_u64(mut out, bb.id.to_u64())
+            out.push_str(":\n")
+
+            for inst in bb.insts {
+                if inst.dead { continue }
+                let op = inst.op
+
+                if op == IR_PARAM {
+                    out.push_str("    ld.param.u64 ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(", [p")
+                    ptx_push_u64(mut out, inst.a.to_u64())
+                    out.push_str("];\n")
+                    if ptx_is_float_ty(inst.ty) {
+                        out.push_str("    mov.b64 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(";\n")
+                    }
+                }
+                else if op == IR_CONST_INT {
+                    out.push_str("    mov.b64 ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(", ")
+                    ptx_push_hex64(mut out, inst.imm)
+                    out.push_str(";\n")
+                }
+                else if op == IR_CONST_F64 {
+                    out.push_str("    mov.b64 ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(", ")
+                    ptx_push_hex64(mut out, inst.imm)
+                    out.push_str(";\n    mov.b64 ")
+                    ptx_fd(mut out, inst.dst)
+                    out.push_str(", ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(";\n")
+                }
+                else if op == IR_LOAD_LOCAL {
+                    out.push_str("    ld.local.u64 ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(", [__local+")
+                    ptx_push_u64(mut out, inst.a.to_u64() * 8)
+                    out.push_str("];\n")
+                    if ptx_is_float_ty(inst.ty) {
+                        out.push_str("    mov.b64 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(";\n")
+                    }
+                }
+                else if op == IR_STORE_LOCAL {
+                    if ptx_is_float_ty(ir_vreg_ty(f, inst.b)) {
+                        out.push_str("    mov.b64 ")
+                        ptx_rd(mut out, inst.b)
+                        out.push_str(", ")
+                        ptx_fd(mut out, inst.b)
+                        out.push_str(";\n")
+                    }
+                    out.push_str("    st.local.u64 [__local+")
+                    ptx_push_u64(mut out, inst.a.to_u64() * 8)
+                    out.push_str("], ")
+                    ptx_rd(mut out, inst.b)
+                    out.push_str(";\n")
+                }
+                else if op == IR_ADDR_LOCAL {
+                    out.push_str("    cvta.local.u64 ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(", __local;\n    add.u64 ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(", ")
+                    ptx_rd(mut out, inst.dst)
+                    out.push_str(", ")
+                    ptx_push_u64(mut out, inst.a.to_u64() * 8)
+                    out.push_str(";\n")
+                }
+                else if op == IR_LOAD_MEM {
+                    if inst.ty == TY_I8.to_u32() {
+                        out.push_str("    ld.global.s8 %tmp_r0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    cvt.s64.s32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r0;\n")
+                    } else if inst.ty == TY_U8.to_u32() || inst.ty == TY_BOOL.to_u32() {
+                        out.push_str("    ld.global.u8 %tmp_r0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    cvt.u64.u32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r0;\n")
+                    } else if inst.ty == TY_I16.to_u32() {
+                        out.push_str("    ld.global.s16 %tmp_r0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    cvt.s64.s32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r0;\n")
+                    } else if inst.ty == TY_U16.to_u32() {
+                        out.push_str("    ld.global.u16 %tmp_r0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    cvt.u64.u32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r0;\n")
+                    } else if ptx_is_half_ty(inst.ty) {
+                        out.push_str("    ld.global.b16 %tmp_h0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n")
+                        ptx_pack_b16(mut out, inst.dst, "%tmp_h0")
+                    } else if ptx_is_half2_ty(inst.ty) {
+                        out.push_str("    ld.global.b32 %tmp_r0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n")
+                        ptx_pack_b32(mut out, inst.dst, "%tmp_r0")
+                    } else if inst.ty == TY_F32.to_u32() {
+                        out.push_str("    ld.global.f32 %tmp_f0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    cvt.f64.f32 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", %tmp_f0;\n    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(";\n")
+                    } else if inst.ty == TY_F64.to_u32() {
+                        out.push_str("    ld.global.f64 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(";\n")
+                    } else if inst.ty == TY_I32.to_u32() {
+                        out.push_str("    ld.global.s32 %tmp_r0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    cvt.s64.s32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r0;\n")
+                    } else if inst.ty == TY_U32.to_u32() {
+                        out.push_str("    ld.global.u32 %tmp_r0, [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n    cvt.u64.u32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r0;\n")
+                    } else {
+                        out.push_str("    ld.global.u64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("];\n")
+                    }
+                }
+                else if op == IR_STORE_MEM {
+                    let vty = ir_vreg_ty(f, inst.b)
+                    if inst.ty == TY_I8.to_u32() || inst.ty == TY_U8.to_u32() || inst.ty == TY_BOOL.to_u32() {
+                        out.push_str("    cvt.u32.u64 %tmp_r0, ")
+                        ptx_rd(mut out, inst.b)
+                        out.push_str(";\n    st.global.u8 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], %tmp_r0;\n")
+                    } else if inst.ty == TY_I16.to_u32() || inst.ty == TY_U16.to_u32() {
+                        out.push_str("    cvt.u32.u64 %tmp_r0, ")
+                        ptx_rd(mut out, inst.b)
+                        out.push_str(";\n    st.global.u16 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], %tmp_r0;\n")
+                    } else if ptx_is_half_ty(inst.ty) || ptx_is_half_ty(vty) {
+                        ptx_unpack_b16(mut out, "%tmp_h0", inst.b)
+                        out.push_str("    st.global.b16 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], %tmp_h0;\n")
+                    } else if ptx_is_half2_ty(inst.ty) || ptx_is_half2_ty(vty) {
+                        ptx_unpack_b32(mut out, "%tmp_r0", inst.b)
+                        out.push_str("    st.global.b32 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], %tmp_r0;\n")
+                    } else if inst.ty == TY_F32.to_u32() || vty == TY_F32.to_u32() {
+                        out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+                        ptx_fd(mut out, inst.b)
+                        out.push_str(";\n    st.global.f32 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], %tmp_f0;\n")
+                    } else if inst.ty == TY_F64.to_u32() || vty == TY_F64.to_u32() {
+                        out.push_str("    st.global.f64 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], ")
+                        ptx_fd(mut out, inst.b)
+                        out.push_str(";\n")
+                    } else if inst.ty == TY_I32.to_u32() || inst.ty == TY_U32.to_u32() {
+                        out.push_str("    cvt.u32.u64 %tmp_r0, ")
+                        ptx_rd(mut out, inst.b)
+                        out.push_str(";\n    st.global.u32 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], %tmp_r0;\n")
+                    } else {
+                        out.push_str("    st.global.u64 [")
+                        ptx_rd(mut out, inst.a)
+                        out.push_str("], ")
+                        ptx_rd(mut out, inst.b)
+                        out.push_str(";\n")
+                    }
+                }
+                else if op == IR_ADD || op == IR_SUB || op == IR_MUL || op == IR_SDIV || op == IR_SREM
+                     || op == IR_SHL || op == IR_SHR || op == IR_AND || op == IR_OR || op == IR_XOR {
+                    let mnem: str = match op {
+                        IR_ADD => "add.s64", IR_SUB => "sub.s64", IR_MUL => "mul.lo.s64",
+                        IR_SDIV => "div.s64", IR_SREM => "rem.s64",
+                        IR_SHL => "shl.b64", IR_SHR => "shr.s64",
+                        IR_AND => "and.b64", IR_OR => "or.b64", _ => "xor.b64"
+                    }
+                    out.push_str("    "); out.push_str(mnem); out.push_str(" ")
+                    ptx_rd(mut out, inst.dst); out.push_str(", ")
+                    ptx_rd(mut out, inst.a); out.push_str(", ")
+                    ptx_rd(mut out, inst.b); out.push_str(";\n")
+                }
+                else if op == IR_NEG {
+                    out.push_str("    neg.s64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_rd(mut out, inst.a); out.push_str(";\n")
+                }
+                else if op == IR_BITNOT {
+                    out.push_str("    not.b64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_rd(mut out, inst.a); out.push_str(";\n")
+                }
+                else if op == IR_CMP_EQ || op == IR_CMP_NE || op == IR_CMP_LT || op == IR_CMP_LE || op == IR_CMP_GT || op == IR_CMP_GE {
+                    let cc: str = match op {
+                        IR_CMP_EQ => "eq", IR_CMP_NE => "ne", IR_CMP_LT => "lt",
+                        IR_CMP_LE => "le", IR_CMP_GT => "gt", _ => "ge"
+                    }
+                    out.push_str("    setp."); out.push_str(cc); out.push_str(".s64 %tmp_p0, ")
+                    ptx_rd(mut out, inst.a); out.push_str(", "); ptx_rd(mut out, inst.b); out.push_str(";\n")
+                    out.push_str("    selp.u64 "); ptx_rd(mut out, inst.dst); out.push_str(", 1, 0, %tmp_p0;\n")
+                }
+                else if op == IR_FADD || op == IR_FSUB || op == IR_FMUL || op == IR_FDIV {
+                    let fmnem: str = match op {
+                        IR_FADD => "add.f64", IR_FSUB => "sub.f64", IR_FMUL => "mul.f64", _ => "div.rn.f64"
+                    }
+                    out.push_str("    "); out.push_str(fmnem); out.push_str(" ")
+                    ptx_fd(mut out, inst.dst); out.push_str(", ")
+                    ptx_fd(mut out, inst.a); out.push_str(", ")
+                    ptx_fd(mut out, inst.b); out.push_str(";\n")
+                }
+                else if op == IR_FNEG {
+                    out.push_str("    neg.f64 "); ptx_fd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.a); out.push_str(";\n")
+                }
+                else if op == IR_FCMP_EQ || op == IR_FCMP_LT || op == IR_FCMP_LE {
+                    let fcc: str = match op { IR_FCMP_EQ => "eq", IR_FCMP_LT => "lt", _ => "le" }
+                    out.push_str("    setp."); out.push_str(fcc); out.push_str(".f64 %tmp_p0, ")
+                    ptx_fd(mut out, inst.a); out.push_str(", "); ptx_fd(mut out, inst.b); out.push_str(";\n")
+                    out.push_str("    selp.u64 "); ptx_rd(mut out, inst.dst); out.push_str(", 1, 0, %tmp_p0;\n")
+                }
+                else if op == IR_I2F {
+                    out.push_str("    cvt.rn.f64.s64 "); ptx_fd(mut out, inst.dst); out.push_str(", "); ptx_rd(mut out, inst.a); out.push_str(";\n")
+                }
+                else if op == IR_F2I {
+                    out.push_str("    cvt.rzi.s64.f64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.a); out.push_str(";\n")
+                }
+                else if op == IR_SELECT {
+                    out.push_str("    setp.ne.u64 %tmp_p0, "); ptx_rd(mut out, inst.a); out.push_str(", 0;\n")
+                    out.push_str("    selp.u64 "); ptx_rd(mut out, inst.dst); out.push_str(", ")
+                    ptx_rd(mut out, inst.b); out.push_str(", "); ptx_rd(mut out, inst.imm.to_u32()); out.push_str(", %tmp_p0;\n")
+                }
+                else if op == IR_CAST || op == IR_BITCAST {
+                    if ptx_is_float_ty(inst.ty) && !ptx_is_float_ty(ir_vreg_ty(f, inst.a)) {
+                        out.push_str("    mov.b64 "); ptx_fd(mut out, inst.dst); out.push_str(", "); ptx_rd(mut out, inst.a); out.push_str(";\n")
+                    } else if !ptx_is_float_ty(inst.ty) && ptx_is_float_ty(ir_vreg_ty(f, inst.a)) {
+                        out.push_str("    mov.b64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.a); out.push_str(";\n")
+                    } else if ptx_is_float_ty(inst.ty) {
+                        out.push_str("    mov.f64 "); ptx_fd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.a); out.push_str(";\n")
+                    } else {
+                        out.push_str("    mov.b64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_rd(mut out, inst.a); out.push_str(";\n")
+                    }
+                }
+                else if op == IR_CALL {
+                    let cn = inst.callee
+                    // --- Thread / Block Coordinates & Barriers ---
+                    if cn == "threadIdx_x" { out.push_str("    mov.u32 %tmp_r0, %tid.x;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "threadIdx_y" { out.push_str("    mov.u32 %tmp_r0, %tid.y;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "threadIdx_z" { out.push_str("    mov.u32 %tmp_r0, %tid.z;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "blockIdx_x" { out.push_str("    mov.u32 %tmp_r0, %ctaid.x;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "blockIdx_y" { out.push_str("    mov.u32 %tmp_r0, %ctaid.y;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "blockIdx_z" { out.push_str("    mov.u32 %tmp_r0, %ctaid.z;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "blockDim_x" { out.push_str("    mov.u32 %tmp_r0, %ntid.x;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "blockDim_y" { out.push_str("    mov.u32 %tmp_r0, %ntid.y;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "blockDim_z" { out.push_str("    mov.u32 %tmp_r0, %ntid.z;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "gridDim_x" { out.push_str("    mov.u32 %tmp_r0, %nctaid.x;\n    cvt.u64.u32 "); ptx_rd(mut out, inst.dst); out.push_str(", %tmp_r0;\n") }
+                    else if cn == "syncthreads" || cn == "__syncthreads" { out.push_str("    bar.sync 0;\n") }
+                    else if cn == "syncwarp" || cn == "__syncwarp" { out.push_str("    bar.warp.sync 0xffffffff;\n") }
+
+                    // --- Shared Memory Allocation, Addressing, Load/Store (shared state space) ---
+                    // Keep symbols directly in .shared state space (do NOT emit cvta.shared.u64 into .shared ops)
+                    else if cn == "shared_alloc" && inst.args.len() >= 2 {
+                        let slot = ptx_find_const_imm(f, inst.args[0])
+                        out.push_str("    mov.u64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", __shared_")
+                        ptx_push_u64(mut out, slot)
+                        out.push_str(";\n")
+                    }
+                    else if cn == "shared_alloc_extern" {
+                        out.push_str("    mov.u64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", __shared_dyn;\n")
+                    }
+                    else if cn == "shared_ptr" && inst.args.len() >= 1 {
+                        let slot = ptx_find_const_imm(f, inst.args[0])
+                        out.push_str("    mov.u64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", __shared_")
+                        ptx_push_u64(mut out, slot)
+                        out.push_str(";\n")
+                    }
+                    else if cn == "shared_load_u32" && inst.args.len() >= 1 {
+                        out.push_str("    ld.shared.u32 %tmp_r0, [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("];\n    cvt.u64.u32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r0;\n")
+                    }
+                    else if cn == "shared_load_u64" && inst.args.len() >= 1 {
+                        out.push_str("    ld.shared.u64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("];\n")
+                    }
+                    else if cn == "shared_load_f32" && inst.args.len() >= 1 {
+                        out.push_str("    ld.shared.f32 %tmp_f0, [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("];\n    cvt.f64.f32 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", %tmp_f0;\n    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(";\n")
+                    }
+                    else if cn == "shared_load_f64" && inst.args.len() >= 1 {
+                        out.push_str("    ld.shared.f64 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("];\n")
+                    }
+                    else if (cn == "shared_load_f16" || cn == "shared_load_bf16") && inst.args.len() >= 1 {
+                        out.push_str("    ld.shared.b16 %tmp_h0, [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("];\n")
+                        ptx_pack_b16(mut out, inst.dst, "%tmp_h0")
+                    }
+                    else if cn == "shared_store_u32" && inst.args.len() >= 2 {
+                        out.push_str("    cvt.u32.u64 %tmp_r0, ")
+                        ptx_rd(mut out, inst.args[1])
+                        out.push_str(";\n    st.shared.u32 [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("], %tmp_r0;\n")
+                    }
+                    else if cn == "shared_store_u64" && inst.args.len() >= 2 {
+                        out.push_str("    st.shared.u64 [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("], ")
+                        ptx_rd(mut out, inst.args[1])
+                        out.push_str(";\n")
+                    }
+                    else if cn == "shared_store_f32" && inst.args.len() >= 2 {
+                        out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+                        ptx_fd(mut out, inst.args[1])
+                        out.push_str(";\n    st.shared.f32 [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("], %tmp_f0;\n")
+                    }
+                    else if cn == "shared_store_f64" && inst.args.len() >= 2 {
+                        out.push_str("    st.shared.f64 [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("], ")
+                        ptx_fd(mut out, inst.args[1])
+                        out.push_str(";\n")
+                    }
+                    else if (cn == "shared_store_f16" || cn == "shared_store_bf16") && inst.args.len() >= 2 {
+                        ptx_unpack_b16(mut out, "%tmp_h0", inst.args[1])
+                        out.push_str("    st.shared.b16 [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("], %tmp_h0;\n")
+                    }
+
+                    // --- Atomic Operations (global & shared) ---
+                    else if cn == "atomicAdd" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "add", "u32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, false)
+                    }
+                    else if cn == "atomicAdd_s32" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "add", "s32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, true)
+                    }
+                    else if cn == "atomicAdd_u64" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "add", "u64", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, true, false)
+                    }
+                    else if cn == "atomicAdd_f32" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "add", "f32", inst.dst, inst.args[0], inst.args[1], 0, false, true, false, false, false)
+                    }
+                    else if cn == "atomicAdd_f64" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "add", "f64", inst.dst, inst.args[0], inst.args[1], 0, false, false, true, true, false)
+                    }
+                    else if cn == "atomicSub" && inst.args.len() >= 2 {
+                        out.push_str("    cvt.u32.u64 %tmp_r0, ")
+                        ptx_rd(mut out, inst.args[1])
+                        out.push_str(";\n    neg.s32 %tmp_r1, %tmp_r0;\n    atom.global.add.s32 %tmp_r2, [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("], %tmp_r1;\n    cvt.s64.s32 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", %tmp_r2;\n")
+                    }
+                    else if cn == "atomicMin" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "min", "s32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, true)
+                    }
+                    else if cn == "atomicMax" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "max", "s32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, true)
+                    }
+                    else if cn == "atomicAnd" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "and", "b32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, false)
+                    }
+                    else if cn == "atomicOr" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "or", "b32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, false)
+                    }
+                    else if cn == "atomicXor" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "xor", "b32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, false)
+                    }
+                    else if cn == "atomicExch" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "global", "exch", "b32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, false)
+                    }
+                    else if cn == "atomicCAS" && inst.args.len() >= 3 {
+                        ptx_emit_atomic(mut out, "global", "cas", "b32", inst.dst, inst.args[0], inst.args[2], inst.args[1], true, false, false, false, false)
+                    }
+                    else if cn == "atomicAdd_shared" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "shared", "add", "u32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, false)
+                    }
+                    else if cn == "atomicAdd_shared_f32" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "shared", "add", "f32", inst.dst, inst.args[0], inst.args[1], 0, false, true, false, false, false)
+                    }
+                    else if cn == "atomicMin_shared" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "shared", "min", "s32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, true)
+                    }
+                    else if cn == "atomicMax_shared" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "shared", "max", "s32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, true)
+                    }
+                    else if cn == "atomicExch_shared" && inst.args.len() >= 2 {
+                        ptx_emit_atomic(mut out, "shared", "exch", "b32", inst.dst, inst.args[0], inst.args[1], 0, false, false, false, false, false)
+                    }
+                    else if cn == "atomicCAS_shared" && inst.args.len() >= 3 {
+                        ptx_emit_atomic(mut out, "shared", "cas", "b32", inst.dst, inst.args[0], inst.args[2], inst.args[1], true, false, false, false, false)
+                    }
+
+                    // --- f16 / bf16 Scalar & Packed Vector (f16x2 / bf16x2) Conversions ---
+                    else if cn == "cvt_f16_f32" && inst.args.len() >= 1 {
+                        out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+                        ptx_fd(mut out, inst.args[0])
+                        out.push_str(";\n    cvt.rn.f16.f32 %tmp_h0, %tmp_f0;\n")
+                        ptx_pack_b16(mut out, inst.dst, "%tmp_h0")
+                    }
+                    else if cn == "cvt_f32_f16" && inst.args.len() >= 1 {
+                        ptx_unpack_b16(mut out, "%tmp_h0", inst.args[0])
+                        out.push_str("    cvt.f32.f16 %tmp_f0, %tmp_h0;\n    cvt.f64.f32 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", %tmp_f0;\n    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(";\n")
+                    }
+                    else if cn == "cvt_bf16_f32" && inst.args.len() >= 1 {
+                        out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+                        ptx_fd(mut out, inst.args[0])
+                        out.push_str(";\n    cvt.rn.bf16.f32 %tmp_h0, %tmp_f0;\n")
+                        ptx_pack_b16(mut out, inst.dst, "%tmp_h0")
+                    }
+                    else if cn == "cvt_f32_bf16" && inst.args.len() >= 1 {
+                        ptx_unpack_b16(mut out, "%tmp_h0", inst.args[0])
+                        out.push_str("    cvt.f32.bf16 %tmp_f0, %tmp_h0;\n    cvt.f64.f32 ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(", %tmp_f0;\n    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", ")
+                        ptx_fd(mut out, inst.dst)
+                        out.push_str(";\n")
+                    }
+                    else if cn == "cvt_f16x2_f32" && inst.args.len() >= 2 {
+                        out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+                        ptx_fd(mut out, inst.args[0])
+                        out.push_str(";\n    cvt.rn.f32.f64 %tmp_f1, ")
+                        ptx_fd(mut out, inst.args[1])
+                        out.push_str(";\n    cvt.rn.f16x2.f32 %tmp_r0, %tmp_f0, %tmp_f1;\n")
+                        ptx_pack_b32(mut out, inst.dst, "%tmp_r0")
+                    }
+                    else if cn == "cvt_bf16x2_f32" && inst.args.len() >= 2 {
+                        out.push_str("    cvt.rn.f32.f64 %tmp_f0, ")
+                        ptx_fd(mut out, inst.args[0])
+                        out.push_str(";\n    cvt.rn.f32.f64 %tmp_f1, ")
+                        ptx_fd(mut out, inst.args[1])
+                        out.push_str(";\n    cvt.rn.bf16x2.f32 %tmp_r0, %tmp_f0, %tmp_f1;\n")
+                        ptx_pack_b32(mut out, inst.dst, "%tmp_r0")
+                    }
+
+                    // --- f16 / bf16 Scalar & Packed Vector Arithmetic ---
+                    else if cn == "f16_add" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "add", "f16", inst.dst, inst.args[0], inst.args[1], false, false, is_hopper) }
+                    else if cn == "f16_sub" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "sub", "f16", inst.dst, inst.args[0], inst.args[1], false, false, is_hopper) }
+                    else if cn == "f16_mul" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "mul", "f16", inst.dst, inst.args[0], inst.args[1], false, false, is_hopper) }
+                    else if cn == "f16_fma" && inst.args.len() >= 3 { ptx_emit_half_fma(mut out, "f16", inst.dst, inst.args[0], inst.args[1], inst.args[2], false, false, is_hopper) }
+                    else if cn == "bf16_add" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "add.rn", "bf16", inst.dst, inst.args[0], inst.args[1], false, true, is_hopper) }
+                    else if cn == "bf16_sub" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "sub.rn", "bf16", inst.dst, inst.args[0], inst.args[1], false, true, is_hopper) }
+                    else if cn == "bf16_mul" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "mul.rn", "bf16", inst.dst, inst.args[0], inst.args[1], false, true, is_hopper) }
+                    else if cn == "bf16_fma" && inst.args.len() >= 3 { ptx_emit_half_fma(mut out, "bf16", inst.dst, inst.args[0], inst.args[1], inst.args[2], false, true, is_hopper) }
+                    else if cn == "f16x2_add" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "add", "f16x2", inst.dst, inst.args[0], inst.args[1], true, false, is_hopper) }
+                    else if cn == "f16x2_sub" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "sub", "f16x2", inst.dst, inst.args[0], inst.args[1], true, false, is_hopper) }
+                    else if cn == "f16x2_mul" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "mul", "f16x2", inst.dst, inst.args[0], inst.args[1], true, false, is_hopper) }
+                    else if cn == "f16x2_fma" && inst.args.len() >= 3 { ptx_emit_half_fma(mut out, "f16x2", inst.dst, inst.args[0], inst.args[1], inst.args[2], true, false, is_hopper) }
+                    else if cn == "bf16x2_add" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "add.rn", "bf16x2", inst.dst, inst.args[0], inst.args[1], true, true, is_hopper) }
+                    else if cn == "bf16x2_sub" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "sub.rn", "bf16x2", inst.dst, inst.args[0], inst.args[1], true, true, is_hopper) }
+                    else if cn == "bf16x2_mul" && inst.args.len() >= 2 { ptx_emit_half_binop(mut out, "mul.rn", "bf16x2", inst.dst, inst.args[0], inst.args[1], true, true, is_hopper) }
+                    else if cn == "bf16x2_fma" && inst.args.len() >= 3 { ptx_emit_half_fma(mut out, "bf16x2", inst.dst, inst.args[0], inst.args[1], inst.args[2], true, true, is_hopper) }
+
+                    // --- Tensor Core MMA (SM80 PTX 8.0 mma.sync / ldmatrix / WMMA) ---
+                    else if cn == "mma_sync_m16n8k16_f32_f16" && inst.args.len() >= 3 {
+                        out.push_str("    // SM80 Tensor Core MMA: D = A * B + C (m16n8k16 f32.f16.f16.f32, lane-indexed)\n")
+                        ptx_emit_lane_addr(mut out, "%tmp_rd1", inst.args[0], 16)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd2", inst.args[1], 8)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd3", inst.args[2], 16)
+                        out.push_str("    ld.global.v4.u32 {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, [%tmp_rd1];\n")
+                        out.push_str("    ld.global.v2.u32 {%tmp_r4, %tmp_r5}, [%tmp_rd2];\n")
+                        out.push_str("    ld.global.v4.f32 {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3}, [%tmp_rd3];\n")
+                        out.push_str("    mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7}, {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, {%tmp_r4, %tmp_r5}, {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3};\n")
+                        out.push_str("    st.global.v4.f32 [%tmp_rd3], {%tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7};\n")
+                        out.push_str("    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", 0;\n")
+                    }
+                    else if cn == "mma_sync_m16n8k16_f32_bf16" && inst.args.len() >= 3 {
+                        out.push_str("    // SM80 Tensor Core MMA: D = A * B + C (m16n8k16 f32.bf16.bf16.f32, lane-indexed)\n")
+                        ptx_emit_lane_addr(mut out, "%tmp_rd1", inst.args[0], 16)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd2", inst.args[1], 8)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd3", inst.args[2], 16)
+                        out.push_str("    ld.global.v4.u32 {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, [%tmp_rd1];\n")
+                        out.push_str("    ld.global.v2.u32 {%tmp_r4, %tmp_r5}, [%tmp_rd2];\n")
+                        out.push_str("    ld.global.v4.f32 {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3}, [%tmp_rd3];\n")
+                        out.push_str("    mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7}, {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, {%tmp_r4, %tmp_r5}, {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3};\n")
+                        out.push_str("    st.global.v4.f32 [%tmp_rd3], {%tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7};\n")
+                        out.push_str("    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", 0;\n")
+                    }
+                    else if cn == "mma_sync_m16n8k16_f16_f16" && inst.args.len() >= 3 {
+                        out.push_str("    // SM80 Tensor Core MMA: D = A * B + C (m16n8k16 f16.f16.f16.f16, lane-indexed)\n")
+                        ptx_emit_lane_addr(mut out, "%tmp_rd1", inst.args[0], 16)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd2", inst.args[1], 8)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd3", inst.args[2], 8)
+                        out.push_str("    ld.global.v4.u32 {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, [%tmp_rd1];\n")
+                        out.push_str("    ld.global.v2.u32 {%tmp_r4, %tmp_r5}, [%tmp_rd2];\n")
+                        out.push_str("    ld.global.v2.u32 {%tmp_r6, %tmp_r7}, [%tmp_rd3];\n")
+                        out.push_str("    mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%tmp_r8, %tmp_r9}, {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, {%tmp_r4, %tmp_r5}, {%tmp_r6, %tmp_r7};\n")
+                        out.push_str("    st.global.v2.u32 [%tmp_rd3], {%tmp_r8, %tmp_r9};\n")
+                        out.push_str("    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", 0;\n")
+                    }
+                    else if cn == "mma_sync_m16n8k8_f32_tf32" && inst.args.len() >= 3 {
+                        out.push_str("    // SM80 Tensor Core MMA: D = A * B + C (m16n8k8 f32.tf32.tf32.f32, lane-indexed + cvt.rna.tf32.f32)\n")
+                        ptx_emit_lane_addr(mut out, "%tmp_rd1", inst.args[0], 16)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd2", inst.args[1], 8)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd3", inst.args[2], 16)
+                        out.push_str("    ld.global.v4.f32 {%tmp_f8, %tmp_f9, %tmp_f10, %tmp_f11}, [%tmp_rd1];\n")
+                        out.push_str("    ld.global.v2.f32 {%tmp_f12, %tmp_f13}, [%tmp_rd2];\n")
+                        out.push_str("    cvt.rna.tf32.f32 %tmp_r0, %tmp_f8;\n")
+                        out.push_str("    cvt.rna.tf32.f32 %tmp_r1, %tmp_f9;\n")
+                        out.push_str("    cvt.rna.tf32.f32 %tmp_r2, %tmp_f10;\n")
+                        out.push_str("    cvt.rna.tf32.f32 %tmp_r3, %tmp_f11;\n")
+                        out.push_str("    cvt.rna.tf32.f32 %tmp_r4, %tmp_f12;\n")
+                        out.push_str("    cvt.rna.tf32.f32 %tmp_r5, %tmp_f13;\n")
+                        out.push_str("    ld.global.v4.f32 {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3}, [%tmp_rd3];\n")
+                        out.push_str("    mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7}, {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, {%tmp_r4, %tmp_r5}, {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3};\n")
+                        out.push_str("    st.global.v4.f32 [%tmp_rd3], {%tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7};\n")
+                        out.push_str("    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", 0;\n")
+                    }
+                    else if cn == "ldmatrix_x4_m8n8" && inst.args.len() >= 2 {
+                        ptx_emit_lane_addr(mut out, "%tmp_rd1", inst.args[0], 16)
+                        ptx_emit_lane_addr(mut out, "%tmp_rd2", inst.args[1], 16)
+                        out.push_str("    ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3}, [%tmp_rd1];\n")
+                        out.push_str("    st.global.v4.u32 [%tmp_rd2], {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3};\n")
+                        out.push_str("    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", 0;\n")
+                    }
+                    else if cn == "wmma_mma_f32_f16_16x16x16" && inst.args.len() >= 4 {
+                        out.push_str("    // SM80 WMMA m16n16k16: D = A * B + C (PTX 8.0 .f32.f32 suffix)\n")
+                        out.push_str("    wmma.load.a.sync.aligned.m16n16k16.row.f16 {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3, %tmp_r4, %tmp_r5, %tmp_r6, %tmp_r7}, [")
+                        ptx_rd(mut out, inst.args[0])
+                        out.push_str("];\n    wmma.load.b.sync.aligned.m16n16k16.col.f16 {%tmp_r8, %tmp_r9, %tmp_r10, %tmp_r11, %tmp_r12, %tmp_r13, %tmp_r14, %tmp_r15}, [")
+                        ptx_rd(mut out, inst.args[1])
+                        out.push_str("];\n    wmma.load.c.sync.aligned.m16n16k16.row.f32 {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3, %tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7}, [")
+                        ptx_rd(mut out, inst.args[2])
+                        out.push_str("];\n    wmma.mma.sync.aligned.row.col.m16n16k16.f32.f32 {%tmp_f8, %tmp_f9, %tmp_f10, %tmp_f11, %tmp_f12, %tmp_f13, %tmp_f14, %tmp_f15}, {%tmp_r0, %tmp_r1, %tmp_r2, %tmp_r3, %tmp_r4, %tmp_r5, %tmp_r6, %tmp_r7}, {%tmp_r8, %tmp_r9, %tmp_r10, %tmp_r11, %tmp_r12, %tmp_r13, %tmp_r14, %tmp_r15}, {%tmp_f0, %tmp_f1, %tmp_f2, %tmp_f3, %tmp_f4, %tmp_f5, %tmp_f6, %tmp_f7};\n")
+                        out.push_str("    wmma.store.d.sync.aligned.m16n16k16.row.f32 [")
+                        ptx_rd(mut out, inst.args[3])
+                        out.push_str("], {%tmp_f8, %tmp_f9, %tmp_f10, %tmp_f11, %tmp_f12, %tmp_f13, %tmp_f14, %tmp_f15};\n")
+                        out.push_str("    mov.b64 ")
+                        ptx_rd(mut out, inst.dst)
+                        out.push_str(", 0;\n")
+                    }
+
+                    // --- Scalar Math Intrinsics ---
+                    else if (cn == "fma" || cn == "fma_f64" || cn == "fmaf") && inst.args.len() >= 3 {
+                        out.push_str("    fma.rn.f64 "); ptx_fd(mut out, inst.dst); out.push_str(", ")
+                        ptx_fd(mut out, inst.args[0]); out.push_str(", "); ptx_fd(mut out, inst.args[1]); out.push_str(", "); ptx_fd(mut out, inst.args[2]); out.push_str(";\n    mov.b64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.dst); out.push_str(";\n")
+                    }
+                    else if (cn == "sqrt" || cn == "sqrt_f64" || cn == "sqrtf") && inst.args.len() >= 1 {
+                        out.push_str("    sqrt.rn.f64 "); ptx_fd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.args[0]); out.push_str(";\n    mov.b64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.dst); out.push_str(";\n")
+                    }
+                    else if (cn == "rsqrt" || cn == "rsqrt_f32" || cn == "rsqrtf") && inst.args.len() >= 1 {
+                        out.push_str("    cvt.rn.f32.f64 %tmp_f0, "); ptx_fd(mut out, inst.args[0])
+                        out.push_str(";\n    rsqrt.approx.f32 %tmp_f0, %tmp_f0;\n    cvt.f64.f32 "); ptx_fd(mut out, inst.dst); out.push_str(", %tmp_f0;\n    mov.b64 "); ptx_rd(mut out, inst.dst); out.push_str(", "); ptx_fd(mut out, inst.dst); out.push_str(";\n")
+                    }
+                    else {
+                        out.push_str("    // device call: "); out.push_str(cn); out.push_byte(10)
+                    }
+                }
+                else if op == IR_BR {
+                    out.push_str("    bra BB_"); ptx_push_u64(mut out, inst.a.to_u64()); out.push_str(";\n")
+                }
+                else if op == IR_BR_COND {
+                    out.push_str("    setp.ne.u64 %tmp_p1, "); ptx_rd(mut out, inst.a); out.push_str(", 0;\n")
+                    out.push_str("    @%tmp_p1 bra BB_"); ptx_push_u64(mut out, inst.b.to_u64()); out.push_str(";\n")
+                    out.push_str("    bra BB_"); ptx_push_u64(mut out, inst.imm); out.push_str(";\n")
+                }
+                else if op == IR_RET {
+                    out.push_str("    ret;\n")
+                }
+            }
+        }
+        if !ptx_last_inst_is_ret(f) {
+            out.push_str("    ret;\n")
+        }
+        out.push_str("}\n\n")
+    }
+    out
+}

@@ -1,0 +1,16 @@
+[PASS] GPU exec basic_ret (k_ret)
+[PASS] GPU exec atomics (k_atomics): final g=10 gf=32.50 (exp g=10 gf=32.50)
+[PASS] GPU exec shared_mem (k_shared): out[0]=0 (exp even in [0..62])
+[PASS] GPU exec mma_tensor (k_mma): zero illegal address!
+[PASS] GPU exec f16_bf16 (k_half, 2 params)
+[PASS] EXPLICIT RETURN PARITY atomicAdd/Sub/Min/Max: rets=[10, 17, -5, -10] | final gu=14 gs=42
+[PASS] EXPLICIT RETURN PARITY atomicAdd_f32: returned=1.5000 (exp 1.5000) | final gf=4.0000 (exp 4.0000)
+[PASS] EXPLICIT RETURN PARITY cvt_f32_f16: returned=3.5000 (exp 3.5000)
+[PASS] EXPLICIT RETURN PARITY cvt_f32_bf16: returned=3.2500 (exp 3.2500)
+[PASS] EXPLICIT RETURN PARITY rsqrt(4.0): returned=0.5000 (exp 0.5000)
+[PASS] EXPLICIT RETURN PARITY shared_load_f32: 32 lanes max_err=0.000000 (sample [0]=1.50, [31]=32.50)
+[PASS] EXPLICIT RETURN PARITY int32 stride: sum=100 (exp 100)
+[PASS] Bridge guard: can_replace_native_sm80=0 (exp 0)
+[NOTE] Static register-def-before-use scan: 0 uninitialized %rd reads across all 9 emitted raw .ptx files
+[NOTE] Raw ptxas -arch=sm_80 (zero pre-patching): 10/10 .ptx files rc=0 (including parity_atomic_f32_ret.ptx)
+ALL SM80 V2 EXECUTION & EXPLICIT RETURN-VALUE PARITY CHECKS PASSED

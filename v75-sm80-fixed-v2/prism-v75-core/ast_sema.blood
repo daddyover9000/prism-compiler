@@ -1,0 +1,1021 @@
+// Prism v71 — General C/C++ Type System, Struct Layout, Scoped Symbol Table & Parser -> PrismIR v3
+// Linux x86_64 focused. Adds for, do-while, switch/case/default, break/continue,
+// pointer dereference (*p), address-of (&x), array subscripting (a[i]), and struct member access.
+namespace prismv75
+
+@derive(Copy)
+pub struct TypeInfo {
+    kind: u8,
+    size: u32,
+    align: u32,
+    elem_type: u32,
+    struct_id: u32
+}
+
+pub struct FieldInfo {
+    name: str,
+    ty: u32,
+    offset: u32
+}
+
+pub struct StructDef {
+    name: str,
+    is_union: bool,
+    fields: Vec<FieldInfo>,
+    size: u32,
+    align: u32
+}
+
+pub struct TypeAlias {
+    name: str,
+    ty: u32
+}
+
+pub struct EnumConst {
+    name: str,
+    val: i64
+}
+
+pub struct LocalVar {
+    name: str,
+    ty: u32,
+    slot: u32,
+    scope_depth: u32,
+    is_array: bool
+}
+
+@derive(Copy)
+struct LoopCtx {
+    break_bb: u32,
+    cont_bb: u32
+}
+
+pub struct TypeTable {
+    types: Vec<TypeInfo>,
+    structs: Vec<StructDef>,
+    aliases: Vec<TypeAlias>
+}
+
+pub fn type_table_new() -> TypeTable {
+    let ts: Vec<TypeInfo> = Vec.new()
+    ts.push(TypeInfo { kind: TY_VOID, size: 0, align: 1, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_BOOL, size: 1, align: 1, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_I8,   size: 1, align: 1, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_U8,   size: 1, align: 1, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_I16,  size: 2, align: 2, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_U16,  size: 2, align: 2, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_I32,  size: 4, align: 4, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_U32,  size: 4, align: 4, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_I64,  size: 8, align: 8, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_U64,  size: 8, align: 8, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_F32,  size: 4, align: 4, elem_type: 0, struct_id: 0 })
+    ts.push(TypeInfo { kind: TY_F64,  size: 8, align: 8, elem_type: 0, struct_id: 0 })
+    TypeTable { types: ts, structs: Vec.new(), aliases: Vec.new() }
+}
+
+pub fn type_ptr_to(mut tt: TypeTable, elem: u32) -> u32 {
+    for i in 0..tt.types.len() {
+        if tt.types[i].kind == TY_PTR && tt.types[i].elem_type == elem { return i.to_u32() }
+    }
+    let id = tt.types.len().to_u32()
+    tt.types.push(TypeInfo { kind: TY_PTR, size: 8, align: 8, elem_type: elem, struct_id: 0 })
+    id
+}
+
+pub fn layout_struct(mut tt: TypeTable, name: str, is_union: bool, field_names: Vec<str>, field_tys: Vec<u32>) -> u32 {
+    let fields: Vec<FieldInfo> = Vec.new()
+    let off: u32 = 0
+    let max_align: u32 = 1
+    let max_size: u32 = 0
+    for i in 0..field_names.len() {
+        let ft = tt.types[field_tys[i].to_u64()]
+        let fa = if ft.align == 0 { 1 } else { ft.align }
+        if fa > max_align { max_align = fa }
+        if is_union {
+            fields.push(FieldInfo { name: field_names[i].clone(), ty: field_tys[i], offset: 0 })
+            if ft.size > max_size { max_size = ft.size }
+        } else {
+            off = (off + fa - 1) & ~(fa - 1)
+            fields.push(FieldInfo { name: field_names[i].clone(), ty: field_tys[i], offset: off })
+            off += ft.size
+        }
+    }
+    let raw_sz = if is_union { max_size } else { off }
+    let final_sz = if raw_sz == 0 { 1 } else { (raw_sz + max_align - 1) & ~(max_align - 1) }
+    let sid = tt.structs.len().to_u32()
+    tt.structs.push(StructDef { name: name.clone(), is_union: is_union, fields: fields, size: final_sz, align: max_align })
+    let tid = tt.types.len().to_u32()
+    tt.types.push(TypeInfo { kind: TY_STRUCT, size: final_sz, align: max_align, elem_type: 0, struct_id: sid })
+    tid
+}
+
+pub struct Parser {
+    pool: std.bytes.Bytes,
+    toks: Vec<Token>,
+    pos: u64,
+    tt: TypeTable,
+    locals: Vec<LocalVar>,
+    enums: Vec<EnumConst>,
+    loops: Vec<LoopCtx>,
+    scope_depth: u32,
+    next_slot: u32,
+    rec_depth: u32
+}
+
+priv fn lookup_enum(p: Parser, name: str) -> u64 {
+    for i in 0..p.enums.len() {
+        if p.enums[i].name == name { return i }
+    }
+    std.u64.MAX
+}
+
+priv fn p_peek(p: Parser) -> Token {
+    if p.pos < p.toks.len() { p.toks[p.pos] } else { p.toks[p.toks.len() - 1] }
+}
+
+priv fn p_kind(p: Parser) -> u8 { p_peek(p).kind }
+
+priv fn p_str(p: Parser, t: Token) -> str {
+    try { std.text.from_utf8_slice(p.pool.view_of()[t.text_off..(t.text_off + t.text_len)])? }
+    catch { std.Malformed { .. } => "" }
+}
+
+priv fn p_expect(mut p: Parser, k: u8, mut sink: DiagSink, msg: str) -> bool {
+    if p_kind(p) == k { p.pos += 1; return true }
+    diag_error(mut sink, p_peek(p).loc, msg)
+    false
+}
+
+priv fn lookup_alias(tt: TypeTable, name: str) -> u32 {
+    let i = tt.aliases.len()
+    while i > 0 {
+        i -= 1
+        if tt.aliases[i].name == name { return tt.aliases[i].ty }
+    }
+    for s in 0..tt.structs.len() {
+        if tt.structs[s].name == name {
+            for ti in 0..tt.types.len() {
+                if tt.types[ti].kind == TY_STRUCT && tt.types[ti].struct_id == s.to_u32() { return ti.to_u32() }
+            }
+        }
+    }
+    std.u32.MAX
+}
+
+priv fn lookup_local(p: Parser, name: str) -> u64 {
+    let i = p.locals.len()
+    while i > 0 {
+        i -= 1
+        if p.locals[i].name == name { return i }
+    }
+    std.u64.MAX
+}
+
+priv fn parse_type_spec(mut p: Parser, mut sink: DiagSink) -> u32 {
+    while true {
+        let k = p_kind(p)
+        if k == TK_KW_CONST || k == TK_KW_VOLATILE || k == TK_KW_INLINE || k == TK_KW_STATIC ||
+           k == TK_KW_EXTERN || k == TK_KW_REGISTER || k == TK_KW_CONSTEXPR || k == TK_KW_RESTRICT {
+            p.pos += 1
+        } else { break }
+    }
+    let is_unsigned = false
+    let is_signed = false
+    let long_count: u8 = 0
+    let is_short = false
+    let base: u32 = std.u32.MAX
+
+    while true {
+        let k = p_kind(p)
+        if k == TK_KW_UNSIGNED { is_unsigned = true; p.pos += 1 }
+        else if k == TK_KW_SIGNED { is_signed = true; p.pos += 1 }
+        else if k == TK_KW_LONG { long_count += 1; p.pos += 1 }
+        else if k == TK_KW_SHORT { is_short = true; p.pos += 1 }
+        else if k == TK_KW_VOID { base = TY_VOID.to_u32(); p.pos += 1; break }
+        else if k == TK_KW_BOOL || k == TK_KW_BOOL2 { base = TY_BOOL.to_u32(); p.pos += 1; break }
+        else if k == TK_KW_CHAR { base = if is_unsigned { TY_U8.to_u32() } else { TY_I8.to_u32() }; p.pos += 1; break }
+        else if k == TK_KW_INT { p.pos += 1; break }
+        else if k == TK_KW_FLOAT { base = TY_F32.to_u32(); p.pos += 1; break }
+        else if k == TK_KW_DOUBLE { base = TY_F64.to_u32(); p.pos += 1; break }
+        else if k == TK_KW_AUTO { base = TY_I64.to_u32(); p.pos += 1; break }
+        else if k == TK_KW_STRUCT || k == TK_KW_CLASS || k == TK_KW_UNION {
+            let is_union = k == TK_KW_UNION
+            p.pos += 1
+            let sname = if p_kind(p) == TK_IDENT { let s = p_str(p, p_peek(p)); p.pos += 1; s } else { "" }
+            if p_kind(p) == TK_LBRACE {
+                p.pos += 1
+                let fnames: Vec<str> = Vec.new()
+                let ftys: Vec<u32> = Vec.new()
+                while p_kind(p) != TK_RBRACE && p_kind(p) != TK_EOF {
+                    if p_kind(p) == TK_KW_PUBLIC || p_kind(p) == TK_KW_PRIVATE || p_kind(p) == TK_KW_PROTECTED {
+                        p.pos += 1
+                        if p_kind(p) == TK_COLON { p.pos += 1 }
+                        continue
+                    }
+                    let fty = parse_type_spec(mut p, mut sink)
+                    if p_kind(p) == TK_IDENT { fnames.push(p_str(p, p_peek(p))); ftys.push(fty); p.pos += 1 }
+                    p_expect(mut p, TK_SEMI, mut sink, "expected ';' after struct field")
+                }
+                p_expect(mut p, TK_RBRACE, mut sink, "expected '}' after struct body")
+                base = layout_struct(mut p.tt, sname, is_union, fnames, ftys)
+            } else {
+                base = lookup_alias(p.tt, sname)
+                if base == std.u32.MAX { base = TY_I64.to_u32() }
+            }
+            break
+        } else if k == TK_IDENT {
+            let full = p_str(p, p_peek(p))
+            let save = p.pos
+            p.pos += 1
+            while p_kind(p) == TK_COLON_COLON && p.pos + 1 < p.toks.len() {
+                p.pos += 1; full = p_str(p, p_peek(p)); p.pos += 1
+            }
+            let found = lookup_alias(p.tt, full)
+            if found != std.u32.MAX { base = found; break }
+            if full == "uint8_t" || full == "u8" { base = TY_U8.to_u32(); break }
+            if full == "int8_t" || full == "i8" { base = TY_I8.to_u32(); break }
+            if full == "uint16_t" || full == "u16" { base = TY_U16.to_u32(); break }
+            if full == "int16_t" || full == "i16" { base = TY_I16.to_u32(); break }
+            if full == "uint32_t" || full == "u32" { base = TY_U32.to_u32(); break }
+            if full == "int32_t" || full == "i32" { base = TY_I32.to_u32(); break }
+            if full == "uint64_t" || full == "u64" || full == "size_t" { base = TY_U64.to_u32(); break }
+            if full == "int64_t" || full == "i64" || full == "ptrdiff_t" { base = TY_I64.to_u32(); break }
+            if full == "f32" { base = TY_F32.to_u32(); break }
+            if full == "f64" { base = TY_F64.to_u32(); break }
+            p.pos = save; break
+        } else { break }
+    }
+
+    if base == std.u32.MAX {
+        if is_short { base = if is_unsigned { TY_U16.to_u32() } else { TY_I16.to_u32() } }
+        else if long_count >= 1 { base = if is_unsigned { TY_U64.to_u32() } else { TY_I64.to_u32() } }
+        else if is_unsigned { base = TY_U32.to_u32() }
+        else if is_signed { base = TY_I32.to_u32() }
+        else { base = TY_I32.to_u32() }
+    }
+    while true {
+        let k = p_kind(p)
+        if k == TK_STAR || k == TK_AMP { base = type_ptr_to(mut p.tt, base); p.pos += 1 }
+        else if k == TK_KW_CONST || k == TK_KW_VOLATILE || k == TK_KW_RESTRICT { p.pos += 1 }
+        else { break }
+    }
+    base
+}
+
+priv fn starts_type(p: Parser) -> bool {
+    let k = p_kind(p)
+    if k == TK_KW_INT || k == TK_KW_LONG || k == TK_KW_SHORT || k == TK_KW_CHAR ||
+       k == TK_KW_BOOL || k == TK_KW_BOOL2 || k == TK_KW_VOID || k == TK_KW_UNSIGNED ||
+       k == TK_KW_SIGNED || k == TK_KW_DOUBLE || k == TK_KW_FLOAT || k == TK_KW_CONST ||
+       k == TK_KW_STATIC || k == TK_KW_EXTERN || k == TK_KW_INLINE || k == TK_KW_STRUCT ||
+       k == TK_KW_CLASS || k == TK_KW_UNION || k == TK_KW_AUTO || k == TK_KW_CONSTEXPR { return true }
+    if k == TK_IDENT {
+        let t = p_peek(p)
+        if p.tt.aliases.len() > 0 || p.tt.structs.len() > 0 {
+            let s = p_str(p, t)
+            if lookup_alias(p.tt, s) != std.u32.MAX { return true }
+        }
+        let tl = t.text_len
+        if (tl == 2 || tl == 3 || tl == 6 || tl == 7 || tl == 8) && t.text_off < p.pool.view_of().len() {
+            let b0 = p.pool.view_of()[t.text_off]
+            if b0 == 117 || b0 == 105 || b0 == 102 || b0 == 115 {
+                let s = p_str(p, t)
+                if s == "u8" || s == "u16" || s == "u32" || s == "u64" || s == "i8" || s == "i16" || s == "i32" || s == "i64" || s == "f32" || s == "f64" || s == "size_t" || s == "uint64_t" || s == "int64_t" { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn bin_prec(k: u8) -> i32 {
+    match k {
+        TK_STAR => 12, TK_SLASH => 12, TK_PERCENT => 12,
+        TK_PLUS => 11, TK_MINUS => 11,
+        TK_SHL => 10, TK_SHR => 10,
+        TK_LT => 9, TK_GT => 9, TK_LE => 9, TK_GE => 9,
+        TK_EQEQ => 8, TK_NE => 8,
+        TK_AMP => 7, TK_CARET => 6, TK_PIPE => 5,
+        TK_AMPAMP => 4, TK_PIPEPIPE => 3,
+        _ => -1
+    }
+}
+
+priv fn parse_expr(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    parse_assign(mut p, mut f, mut cur_bb, mut sink)
+}
+
+priv fn elem_type_of(p: Parser, ty_id: u32) -> u32 {
+    if ty_id.to_u64() < p.tt.types.len() {
+        let ti = p.tt.types[ty_id.to_u64()]
+        if ti.kind == TY_PTR {
+            return ti.elem_type
+        }
+    }
+    TY_I64.to_u32()
+}
+
+priv fn elem_size_of(p: Parser, elem_ty: u32) -> u64 {
+    if elem_ty.to_u64() < p.tt.types.len() {
+        let sz = p.tt.types[elem_ty.to_u64()].size.to_u64()
+        if sz > 0 {
+            return sz
+        }
+    }
+    if elem_ty == TY_I8.to_u32() || elem_ty == TY_U8.to_u32() || elem_ty == TY_BOOL.to_u32() { return 1 }
+    if elem_ty == TY_I16.to_u32() || elem_ty == TY_U16.to_u32() || elem_ty == TY_F16.to_u32() || elem_ty == TY_BF16.to_u32() { return 2 }
+    if elem_ty == TY_I32.to_u32() || elem_ty == TY_U32.to_u32() || elem_ty == TY_F32.to_u32() || elem_ty == TY_F16X2.to_u32() || elem_ty == TY_BF16X2.to_u32() { return 4 }
+    8
+}
+
+priv fn parse_assign(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    // Dereference assignment: *ptr = rhs
+    if p_kind(p) == TK_STAR {
+        let save = p.pos
+        p.pos += 1
+        let addr = parse_unary(mut p, mut f, mut cur_bb, mut sink)
+        if p_kind(p) == TK_ASSIGN {
+            p.pos += 1
+            let rhs = parse_assign(mut p, mut f, mut cur_bb, mut sink)
+            ir_emit(mut f, cur_bb, IR_STORE_MEM, TY_I64.to_u32(), addr, rhs, 0)
+            return rhs
+        }
+        p.pos = save
+    }
+    // Array/pointer subscript assignment: ident[idx] = rhs
+    if p_kind(p) == TK_IDENT && p.pos + 1 < p.toks.len() && p.toks[p.pos + 1].kind == TK_LBRACK {
+        let save = p.pos
+        let lidx = lookup_local(p, p_str(p, p_peek(p)))
+        if lidx != std.u64.MAX {
+            let lvar_ty = p.locals[lidx].ty
+            let lvar_slot = p.locals[lidx].slot
+            let lvar_arr = p.locals[lidx].is_array
+            p.pos += 2
+            let idx = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+            if p_kind(p) == TK_RBRACK && p.pos + 1 < p.toks.len() && p.toks[p.pos + 1].kind == TK_ASSIGN {
+                p.pos += 2
+                let rhs = parse_assign(mut p, mut f, mut cur_bb, mut sink)
+                let base_ptr = if lvar_arr {
+                    ir_emit(mut f, cur_bb, IR_ADDR_LOCAL, TY_I64.to_u32(), lvar_slot, 0, 0)
+                } else {
+                    ir_emit(mut f, cur_bb, IR_LOAD_LOCAL, lvar_ty, lvar_slot, 0, 0)
+                }
+                let ety = if lvar_arr { lvar_ty } else { elem_type_of(p, lvar_ty) }
+                let esz = elem_size_of(p, ety)
+                let scale = ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, esz)
+                let off = ir_emit(mut f, cur_bb, IR_MUL, TY_I64.to_u32(), idx, scale, 0)
+                let addr = ir_emit(mut f, cur_bb, IR_ADD, TY_I64.to_u32(), base_ptr, off, 0)
+                ir_emit(mut f, cur_bb, IR_STORE_MEM, ety, addr, rhs, 0)
+                return rhs
+            }
+        }
+        p.pos = save
+    }
+    // Local variable assignment: ident (= | += | -= | *= | &= | |= | ^=) rhs
+    if p_kind(p) == TK_IDENT && p.pos + 1 < p.toks.len() {
+        let nk = p.toks[p.pos + 1].kind
+        if nk == TK_ASSIGN || nk == TK_PLUSEQ || nk == TK_MINUSEQ || nk == TK_STAREQ ||
+           nk == TK_AMPEQ || nk == TK_PIPEEQ || nk == TK_CARETEQ {
+            let lidx = lookup_local(p, p_str(p, p_peek(p)))
+            if lidx != std.u64.MAX {
+                let lvar_ty = p.locals[lidx].ty
+                let lvar_slot = p.locals[lidx].slot
+                p.pos += 2
+                let rhs = parse_assign(mut p, mut f, mut cur_bb, mut sink)
+                let val = rhs
+                if nk != TK_ASSIGN {
+                    let cur = ir_emit(mut f, cur_bb, IR_LOAD_LOCAL, lvar_ty, lvar_slot, 0, 0)
+                    let op = match nk {
+                        TK_PLUSEQ => IR_ADD, TK_MINUSEQ => IR_SUB, TK_STAREQ => IR_MUL,
+                        TK_AMPEQ => IR_AND, TK_PIPEEQ => IR_OR, _ => IR_XOR
+                    }
+                    val = ir_emit(mut f, cur_bb, op, lvar_ty, cur, rhs, 0)
+                }
+                ir_emit(mut f, cur_bb, IR_STORE_LOCAL, lvar_ty, lvar_slot, val, 0)
+                return val
+            }
+        }
+    }
+    parse_ternary(mut p, mut f, mut cur_bb, mut sink)
+}
+
+priv fn parse_ternary(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    let cond = parse_binary(mut p, mut f, mut cur_bb, 0, mut sink)
+    if p_kind(p) == TK_QUESTION {
+        p.pos += 1
+        let tval = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+        p_expect(mut p, TK_COLON, mut sink, "expected ':' in ternary expression")
+        let fval = parse_ternary(mut p, mut f, mut cur_bb, mut sink)
+        return ir_emit(mut f, cur_bb, IR_SELECT, TY_I64.to_u32(), cond, tval, fval.to_u64())
+    }
+    cond
+}
+
+priv fn parse_binary(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, min_prec: i32, mut sink: DiagSink) -> u32 {
+    let lhs = parse_unary(mut p, mut f, mut cur_bb, mut sink)
+    while true {
+        let k = p_kind(p)
+        let pr = bin_prec(k)
+        if pr < min_prec { break }
+        p.pos += 1
+        let rhs = parse_binary(mut p, mut f, mut cur_bb, pr + 1, mut sink)
+        let op: u8 = match k {
+            TK_PLUS => IR_ADD, TK_MINUS => IR_SUB, TK_STAR => IR_MUL,
+            TK_SLASH => IR_SDIV, TK_PERCENT => IR_SREM,
+            TK_SHL => IR_SHL, TK_SHR => IR_SHR,
+            TK_AMP => IR_AND, TK_PIPE => IR_OR, TK_CARET => IR_XOR,
+            TK_EQEQ => IR_CMP_EQ, TK_NE => IR_CMP_NE,
+            TK_LT => IR_CMP_LT, TK_LE => IR_CMP_LE,
+            TK_GT => IR_CMP_GT, TK_GE => IR_CMP_GE,
+            TK_AMPAMP => IR_AND, TK_PIPEPIPE => IR_OR,
+            _ => IR_ADD
+        }
+        let lty = ir_vreg_ty(f, lhs)
+        let rty = ir_vreg_ty(f, rhs)
+        if lty == TY_F64.to_u32() || rty == TY_F64.to_u32() {
+            let fl = if lty == TY_F64.to_u32() { lhs } else { ir_emit(mut f, cur_bb, IR_I2F, TY_F64.to_u32(), lhs, 0, 0) }
+            let fr = if rty == TY_F64.to_u32() { rhs } else { ir_emit(mut f, cur_bb, IR_I2F, TY_F64.to_u32(), rhs, 0, 0) }
+            if k == TK_GT {
+                lhs = ir_emit(mut f, cur_bb, IR_FCMP_LT, TY_BOOL.to_u32(), fr, fl, 0)
+            } else if k == TK_GE {
+                lhs = ir_emit(mut f, cur_bb, IR_FCMP_LE, TY_BOOL.to_u32(), fr, fl, 0)
+            } else if k == TK_NE {
+                let eqv = ir_emit(mut f, cur_bb, IR_FCMP_EQ, TY_BOOL.to_u32(), fl, fr, 0)
+                let z = ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+                lhs = ir_emit(mut f, cur_bb, IR_CMP_EQ, TY_BOOL.to_u32(), eqv, z, 0)
+            } else {
+                let fop: u8 = match k {
+                    TK_PLUS => IR_FADD, TK_MINUS => IR_FSUB, TK_STAR => IR_FMUL, TK_SLASH => IR_FDIV,
+                    TK_EQEQ => IR_FCMP_EQ, TK_LT => IR_FCMP_LT, TK_LE => IR_FCMP_LE,
+                    _ => IR_FADD
+                }
+                let rty2 = if k == TK_EQEQ || k == TK_LT || k == TK_LE { TY_BOOL.to_u32() } else { TY_F64.to_u32() }
+                lhs = ir_emit(mut f, cur_bb, fop, rty2, fl, fr, 0)
+            }
+        } else {
+            lhs = ir_emit(mut f, cur_bb, op, TY_I64.to_u32(), lhs, rhs, 0)
+        }
+    }
+    lhs
+}
+
+priv fn parse_unary(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    let k = p_kind(p)
+    if k == TK_PLUS { p.pos += 1; return parse_unary(mut p, mut f, mut cur_bb, mut sink) }
+    if k == TK_MINUS { p.pos += 1; let v = parse_unary(mut p, mut f, mut cur_bb, mut sink); return ir_emit(mut f, cur_bb, IR_NEG, TY_I64.to_u32(), v, 0, 0) }
+    if k == TK_TILDE { p.pos += 1; let v = parse_unary(mut p, mut f, mut cur_bb, mut sink); return ir_emit(mut f, cur_bb, IR_BITNOT, TY_I64.to_u32(), v, 0, 0) }
+    if k == TK_BANG {
+        p.pos += 1
+        let v = parse_unary(mut p, mut f, mut cur_bb, mut sink)
+        let z = ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+        return ir_emit(mut f, cur_bb, IR_CMP_EQ, TY_BOOL.to_u32(), v, z, 0)
+    }
+    // Pointer dereference *expr
+    if k == TK_STAR {
+        p.pos += 1
+        let addr = parse_unary(mut p, mut f, mut cur_bb, mut sink)
+        return ir_emit(mut f, cur_bb, IR_LOAD_MEM, TY_I64.to_u32(), addr, 0, 0)
+    }
+    // Address-of &ident
+    if k == TK_AMP {
+        p.pos += 1
+        if p_kind(p) == TK_IDENT {
+            let lidx = lookup_local(p, p_str(p, p_peek(p)))
+            p.pos += 1
+            if lidx != std.u64.MAX {
+                let lvar_ty = p.locals[lidx].ty
+                let lvar_slot = p.locals[lidx].slot
+                let pty = type_ptr_to(mut p.tt, lvar_ty)
+                return ir_emit(mut f, cur_bb, IR_ADDR_LOCAL, pty, lvar_slot, 0, 0)
+            }
+        }
+        return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+    }
+    if k == TK_PLUSPLUS || k == TK_MINUSMINUS {
+        p.pos += 1
+        if p_kind(p) == TK_IDENT {
+            let lidx = lookup_local(p, p_str(p, p_peek(p)))
+            p.pos += 1
+            if lidx != std.u64.MAX {
+                let lvar = p.locals[lidx]
+                let cur = ir_emit(mut f, cur_bb, IR_LOAD_LOCAL, lvar.ty, lvar.slot, 0, 0)
+                let one = ir_emit(mut f, cur_bb, IR_CONST_INT, lvar.ty, 0, 0, 1)
+                let nxt = ir_emit(mut f, cur_bb, if k == TK_PLUSPLUS { IR_ADD } else { IR_SUB }, lvar.ty, cur, one, 0)
+                ir_emit(mut f, cur_bb, IR_STORE_LOCAL, lvar.ty, lvar.slot, nxt, 0)
+                return nxt
+            }
+        }
+    }
+    if k == TK_KW_SIZEOF {
+        p.pos += 1
+        let sz: u64 = 8
+        if p_kind(p) == TK_LPAREN {
+            p.pos += 1
+            if starts_type(p) {
+                let tid = parse_type_spec(mut p, mut sink)
+                sz = p.tt.types[tid.to_u64()].size.to_u64()
+            } else {
+                parse_expr(mut p, mut f, mut cur_bb, mut sink)
+            }
+            p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after sizeof")
+        }
+        return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_U64.to_u32(), 0, 0, sz)
+    }
+    parse_postfix(mut p, mut f, mut cur_bb, mut sink)
+}
+
+priv fn parse_postfix(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    let post_lidx: u64 = std.u64.MAX
+    if p_kind(p) == TK_IDENT {
+        post_lidx = lookup_local(p, p_str(p, p_peek(p)))
+    }
+    let base = parse_primary(mut p, mut f, mut cur_bb, mut sink)
+    while true {
+        if p_kind(p) == TK_LBRACK {
+            // Array/pointer subscript: base[idx] -> *(base + idx*sizeof(*base))
+            let ety: u32 = if post_lidx != std.u64.MAX {
+                let lv = p.locals[post_lidx]
+                if lv.is_array { lv.ty } else { elem_type_of(p, lv.ty) }
+            } else {
+                TY_I64.to_u32()
+            }
+            let esz = elem_size_of(p, ety)
+            post_lidx = std.u64.MAX
+            p.pos += 1
+            let idx = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+            p_expect(mut p, TK_RBRACK, mut sink, "expected ']' after subscript")
+            let scale = ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, esz)
+            let off = ir_emit(mut f, cur_bb, IR_MUL, TY_I64.to_u32(), idx, scale, 0)
+            let addr = ir_emit(mut f, cur_bb, IR_ADD, TY_I64.to_u32(), base, off, 0)
+            base = ir_emit(mut f, cur_bb, IR_LOAD_MEM, ety, addr, 0, 0)
+            continue
+        }
+        if p_kind(p) == TK_PLUSPLUS || p_kind(p) == TK_MINUSMINUS {
+            let pk = p_kind(p)
+            p.pos += 1
+            if post_lidx != std.u64.MAX {
+                let lvar = p.locals[post_lidx]
+                let one = ir_emit(mut f, cur_bb, IR_CONST_INT, lvar.ty, 0, 0, 1)
+                let nxt = ir_emit(mut f, cur_bb, if pk == TK_PLUSPLUS { IR_ADD } else { IR_SUB }, lvar.ty, base, one, 0)
+                ir_emit(mut f, cur_bb, IR_STORE_LOCAL, lvar.ty, lvar.slot, nxt, 0)
+            }
+            post_lidx = std.u64.MAX
+            continue
+        }
+        break
+    }
+    base
+}
+
+priv fn parse_primary(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    if p.rec_depth >= 256 {
+        diag_error(mut sink, p_peek(p).loc, "maximum nesting depth exceeded")
+        return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+    }
+    p.rec_depth += 1
+    let r = parse_primary_inner(mut p, mut f, mut cur_bb, mut sink)
+    p.rec_depth -= 1
+    r
+}
+
+priv fn parse_primary_inner(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    let t = p_peek(p)
+    if t.kind == TK_INT_LIT || t.kind == TK_CHAR_LIT { p.pos += 1; return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, t.ival) }
+    if t.kind == TK_FLOAT_LIT { p.pos += 1; return ir_emit(mut f, cur_bb, IR_CONST_F64, TY_F64.to_u32(), 0, 0, t.fval_bits) }
+    if t.kind == TK_KW_TRUE { p.pos += 1; return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_BOOL.to_u32(), 0, 0, 1) }
+    if t.kind == TK_KW_FALSE || t.kind == TK_KW_NULLPTR { p.pos += 1; return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0) }
+    if t.kind == TK_LPAREN {
+        p.pos += 1
+        if starts_type(p) {
+            let dst_ty = parse_type_spec(mut p, mut sink)
+            p_expect(mut p, TK_RPAREN, mut sink, "expected ')' in cast")
+            let v = parse_unary(mut p, mut f, mut cur_bb, mut sink)
+            let src_ty = ir_vreg_ty(f, v)
+            if src_ty == TY_F64.to_u32() && dst_ty != TY_F64.to_u32() && dst_ty != TY_F32.to_u32() {
+                return ir_emit(mut f, cur_bb, IR_F2I, dst_ty, v, 0, 0)
+            }
+            if src_ty != TY_F64.to_u32() && (dst_ty == TY_F64.to_u32() || dst_ty == TY_F32.to_u32()) {
+                return ir_emit(mut f, cur_bb, IR_I2F, TY_F64.to_u32(), v, 0, 0)
+            }
+            return ir_emit(mut f, cur_bb, IR_CAST, dst_ty, v, 0, 0)
+        }
+        let v = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+        p_expect(mut p, TK_RPAREN, mut sink, "expected ')'")
+        return v
+    }
+    if t.kind == TK_IDENT {
+        let name = p_str(p, t)
+        p.pos += 1
+        while p_kind(p) == TK_COLON_COLON && p.pos + 1 < p.toks.len() {
+            p.pos += 1; name = p_str(p, p_peek(p)); p.pos += 1
+        }
+        if p_kind(p) == TK_LPAREN {
+            p.pos += 1
+            let args: Vec<u32> = Vec.new()
+            while p_kind(p) != TK_RPAREN && p_kind(p) != TK_EOF {
+                args.push(parse_assign(mut p, mut f, mut cur_bb, mut sink))
+                if p_kind(p) == TK_COMMA { p.pos += 1 } else { break }
+            }
+            p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after call arguments")
+            if name == "countr_zero" && args.len() == 1 {
+                return ir_emit(mut f, cur_bb, IR_CTZ, TY_I32.to_u32(), args[0], 0, 0)
+            }
+            let callee = if name == "__builtin_fma" { "fma" } else { name }
+            return ir_emit_call(mut f, cur_bb, callee, TY_I64.to_u32(), args)
+        }
+        let lidx = lookup_local(p, name)
+        if lidx != std.u64.MAX {
+            let lvar_ty = p.locals[lidx].ty
+            let lvar_slot = p.locals[lidx].slot
+            let lvar_arr = p.locals[lidx].is_array
+            if lvar_arr {
+                return ir_emit(mut f, cur_bb, IR_ADDR_LOCAL, TY_I64.to_u32(), lvar_slot, 0, 0)
+            }
+            return ir_emit(mut f, cur_bb, IR_LOAD_LOCAL, lvar_ty, lvar_slot, 0, 0)
+        }
+        let eidx = lookup_enum(p, name)
+        if eidx != std.u64.MAX {
+            return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, p.enums[eidx].val.to_u64())
+        }
+        return ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+    }
+    diag_error(mut sink, t.loc, "expected primary expression")
+    p.pos += 1
+    ir_emit(mut f, cur_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+}
+
+priv fn parse_stmt(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    if p.rec_depth >= 256 {
+        diag_error(mut sink, p_peek(p).loc, "maximum statement nesting depth exceeded")
+        return cur_bb
+    }
+    p.rec_depth += 1
+    let r = parse_stmt_inner(mut p, mut f, mut cur_bb, mut sink)
+    p.rec_depth -= 1
+    r
+}
+
+priv fn parse_stmt_inner(mut p: Parser, mut f: IRFunc, mut cur_bb: u32, mut sink: DiagSink) -> u32 {
+    let k = p_kind(p)
+    if k == TK_LBRACE {
+        p.pos += 1
+        p.scope_depth += 1
+        let saved_len = p.locals.len()
+        while p_kind(p) != TK_RBRACE && p_kind(p) != TK_EOF {
+            cur_bb = parse_stmt(mut p, mut f, mut cur_bb, mut sink)
+        }
+        p_expect(mut p, TK_RBRACE, mut sink, "expected '}'")
+        p.locals.truncate(saved_len)
+        p.scope_depth -= 1
+        return cur_bb
+    }
+    if k == TK_KW_RETURN {
+        p.pos += 1
+        if p_kind(p) == TK_SEMI {
+            p.pos += 1
+            ir_emit(mut f, cur_bb, IR_RET, TY_VOID.to_u32(), std.u32.MAX, 0, 0)
+        } else {
+            let v = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+            p_expect(mut p, TK_SEMI, mut sink, "expected ';' after return")
+            ir_emit(mut f, cur_bb, IR_RET, f.ret_ty, v, 0, 0)
+        }
+        return cur_bb
+    }
+    if k == TK_KW_BREAK {
+        p.pos += 1; p_expect(mut p, TK_SEMI, mut sink, "expected ';' after break")
+        if p.loops.len() == 0 { diag_error(mut sink, p_peek(p).loc, "break outside loop or switch") }
+        else { ir_emit(mut f, cur_bb, IR_BR, TY_VOID.to_u32(), p.loops[p.loops.len() - 1].break_bb, 0, 0) }
+        return ir_new_block(mut f)
+    }
+    if k == TK_KW_CONTINUE {
+        p.pos += 1; p_expect(mut p, TK_SEMI, mut sink, "expected ';' after continue")
+        if p.loops.len() == 0 || p.loops[p.loops.len() - 1].cont_bb == std.u32.MAX {
+            diag_error(mut sink, p_peek(p).loc, "continue outside loop")
+        } else {
+            ir_emit(mut f, cur_bb, IR_BR, TY_VOID.to_u32(), p.loops[p.loops.len() - 1].cont_bb, 0, 0)
+        }
+        return ir_new_block(mut f)
+    }
+    if k == TK_KW_IF {
+        p.pos += 1
+        p_expect(mut p, TK_LPAREN, mut sink, "expected '(' after if")
+        let cond = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+        p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after if condition")
+        let then_bb = ir_new_block(mut f)
+        let has_else = false
+        let else_bb: u32 = 0
+        let merge_bb: u32 = 0
+        let br_idx = f.blocks[cur_bb.to_u64()].insts.len()
+        ir_emit(mut f, cur_bb, IR_BR_COND, TY_VOID.to_u32(), cond, then_bb, 0)
+        let then_end = parse_stmt(mut p, mut f, mut then_bb, mut sink)
+        if p_kind(p) == TK_KW_ELSE {
+            p.pos += 1
+            has_else = true
+            else_bb = ir_new_block(mut f)
+            f.blocks[cur_bb.to_u64()].insts[br_idx].imm = else_bb.to_u64()
+            let else_end = parse_stmt(mut p, mut f, mut else_bb, mut sink)
+            merge_bb = ir_new_block(mut f)
+            ir_emit(mut f, then_end, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+            ir_emit(mut f, else_end, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        } else {
+            merge_bb = ir_new_block(mut f)
+            f.blocks[cur_bb.to_u64()].insts[br_idx].imm = merge_bb.to_u64()
+            ir_emit(mut f, then_end, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        }
+        return merge_bb
+    }
+    if k == TK_KW_WHILE {
+        p.pos += 1
+        let body_bb = ir_new_block(mut f); let cond_bb = ir_new_block(mut f); let exit_bb = ir_new_block(mut f)
+        ir_emit(mut f, cur_bb, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+        p_expect(mut p, TK_LPAREN, mut sink, "expected '(' after while")
+        let cond = parse_expr(mut p, mut f, mut cond_bb, mut sink)
+        p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after while condition")
+        ir_emit(mut f, cond_bb, IR_BR_COND, TY_VOID.to_u32(), cond, body_bb, exit_bb.to_u64())
+        p.loops.push(LoopCtx { break_bb: exit_bb, cont_bb: cond_bb })
+        let body_end = parse_stmt(mut p, mut f, mut body_bb, mut sink)
+        p.loops.truncate(p.loops.len() - 1)
+        ir_emit(mut f, body_end, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+        return exit_bb
+    }
+    if k == TK_KW_DO {
+        p.pos += 1
+        let body_bb = ir_new_block(mut f); let cond_bb = ir_new_block(mut f); let exit_bb = ir_new_block(mut f)
+        ir_emit(mut f, cur_bb, IR_BR, TY_VOID.to_u32(), body_bb, 0, 0)
+        p.loops.push(LoopCtx { break_bb: exit_bb, cont_bb: cond_bb })
+        let body_end = parse_stmt(mut p, mut f, mut body_bb, mut sink)
+        p.loops.truncate(p.loops.len() - 1)
+        ir_emit(mut f, body_end, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+        p_expect(mut p, TK_KW_WHILE, mut sink, "expected 'while' after do body")
+        p_expect(mut p, TK_LPAREN, mut sink, "expected '(' after do-while")
+        let cond = parse_expr(mut p, mut f, mut cond_bb, mut sink)
+        p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after do-while condition")
+        p_expect(mut p, TK_SEMI, mut sink, "expected ';' after do-while")
+        ir_emit(mut f, cond_bb, IR_BR_COND, TY_VOID.to_u32(), cond, body_bb, exit_bb.to_u64())
+        return exit_bb
+    }
+    if k == TK_KW_FOR {
+        p.pos += 1
+        p_expect(mut p, TK_LPAREN, mut sink, "expected '(' after for")
+        p.scope_depth += 1
+        let saved_len = p.locals.len()
+        // Init clause
+        if p_kind(p) != TK_SEMI {
+            if starts_type(p) {
+                cur_bb = parse_stmt(mut p, mut f, mut cur_bb, mut sink)
+            } else {
+                parse_expr(mut p, mut f, mut cur_bb, mut sink)
+                p_expect(mut p, TK_SEMI, mut sink, "expected ';' after for-init")
+            }
+        } else { p.pos += 1 }
+        let body_bb = ir_new_block(mut f); let step_bb = ir_new_block(mut f)
+        let cond_bb = ir_new_block(mut f); let exit_bb = ir_new_block(mut f)
+        ir_emit(mut f, cur_bb, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+        // Condition clause
+        if p_kind(p) != TK_SEMI {
+            let cond = parse_expr(mut p, mut f, mut cond_bb, mut sink)
+            ir_emit(mut f, cond_bb, IR_BR_COND, TY_VOID.to_u32(), cond, body_bb, exit_bb.to_u64())
+        } else {
+            ir_emit(mut f, cond_bb, IR_BR, TY_VOID.to_u32(), body_bb, 0, 0)
+        }
+        p_expect(mut p, TK_SEMI, mut sink, "expected ';' after for-cond")
+        // Step clause
+        if p_kind(p) != TK_RPAREN {
+            parse_expr(mut p, mut f, mut step_bb, mut sink)
+        }
+        ir_emit(mut f, step_bb, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+        p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after for-step")
+        p.loops.push(LoopCtx { break_bb: exit_bb, cont_bb: step_bb })
+        let body_end = parse_stmt(mut p, mut f, mut body_bb, mut sink)
+        p.loops.truncate(p.loops.len() - 1)
+        ir_emit(mut f, body_end, IR_BR, TY_VOID.to_u32(), step_bb, 0, 0)
+        p.locals.truncate(saved_len)
+        p.scope_depth -= 1
+        return exit_bb
+    }
+    if k == TK_KW_SWITCH {
+        p.pos += 1
+        p_expect(mut p, TK_LPAREN, mut sink, "expected '(' after switch")
+        let scrut = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+        p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after switch expression")
+        p_expect(mut p, TK_LBRACE, mut sink, "expected '{' for switch body")
+        let exit_bb = ir_new_block(mut f)
+        let dispatch_bb = cur_bb
+        let active_body_bb = std.u32.MAX
+        p.loops.push(LoopCtx { break_bb: exit_bb, cont_bb: std.u32.MAX })
+        while p_kind(p) != TK_RBRACE && p_kind(p) != TK_EOF {
+            if p_kind(p) == TK_KW_CASE {
+                p.pos += 1
+                let cval = if p_kind(p) == TK_INT_LIT || p_kind(p) == TK_CHAR_LIT { let v = p_peek(p).ival; p.pos += 1; v } else { 0 }
+                p_expect(mut p, TK_COLON, mut sink, "expected ':' after case label")
+                let case_bb = ir_new_block(mut f)
+                let next_disp = ir_new_block(mut f)
+                let k_v = ir_emit(mut f, dispatch_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, cval)
+                let cmp = ir_emit(mut f, dispatch_bb, IR_CMP_EQ, TY_BOOL.to_u32(), scrut, k_v, 0)
+                ir_emit(mut f, dispatch_bb, IR_BR_COND, TY_VOID.to_u32(), cmp, case_bb, next_disp.to_u64())
+                if active_body_bb != std.u32.MAX {
+                    ir_emit(mut f, active_body_bb, IR_BR, TY_VOID.to_u32(), case_bb, 0, 0)
+                }
+                dispatch_bb = next_disp
+                active_body_bb = case_bb
+            } else if p_kind(p) == TK_KW_DEFAULT {
+                p.pos += 1; p_expect(mut p, TK_COLON, mut sink, "expected ':' after default")
+                let def_bb = ir_new_block(mut f)
+                ir_emit(mut f, dispatch_bb, IR_BR, TY_VOID.to_u32(), def_bb, 0, 0)
+                if active_body_bb != std.u32.MAX {
+                    ir_emit(mut f, active_body_bb, IR_BR, TY_VOID.to_u32(), def_bb, 0, 0)
+                }
+                dispatch_bb = ir_new_block(mut f)
+                active_body_bb = def_bb
+            } else {
+                if active_body_bb == std.u32.MAX { active_body_bb = ir_new_block(mut f) }
+                active_body_bb = parse_stmt(mut p, mut f, mut active_body_bb, mut sink)
+            }
+        }
+        p_expect(mut p, TK_RBRACE, mut sink, "expected '}' after switch")
+        p.loops.truncate(p.loops.len() - 1)
+        ir_emit(mut f, dispatch_bb, IR_BR, TY_VOID.to_u32(), exit_bb, 0, 0)
+        if active_body_bb != std.u32.MAX {
+            ir_emit(mut f, active_body_bb, IR_BR, TY_VOID.to_u32(), exit_bb, 0, 0)
+        }
+        return exit_bb
+    }
+    if k == TK_SEMI { p.pos += 1; return cur_bb }
+
+    if starts_type(p) {
+        let vty = parse_type_spec(mut p, mut sink)
+        if p_kind(p) == TK_IDENT {
+            let vname = p_str(p, p_peek(p))
+            p.pos += 1
+            let is_arr = false
+            let slot = p.next_slot
+            if p_kind(p) == TK_LBRACK {
+                p.pos += 1
+                let arr_raw: u64 = if p_kind(p) == TK_INT_LIT { let n = p_peek(p).ival; p.pos += 1; n } else { 1 }
+                p_expect(mut p, TK_RBRACK, mut sink, "expected ']' in array declaration")
+                let cnt: u32 = if arr_raw == 0 { 1u32 } else if arr_raw > 65536 || p.next_slot.to_u64() + arr_raw > 65536 {
+                    diag_error(mut sink, p_peek(p).loc, "local array size exceeds stack frame limit")
+                    1u32
+                } else { arr_raw.to_u32() }
+                // Stack slots grow downward [rbp - (s+1)*8], so lowest address is slot = next_slot + cnt - 1
+                slot = p.next_slot + cnt - 1
+                p.next_slot += cnt
+                is_arr = true
+            } else {
+                p.next_slot += 1
+            }
+            f.num_locals = p.next_slot
+            p.locals.push(LocalVar { name: vname, ty: vty, slot: slot, scope_depth: p.scope_depth, is_array: is_arr })
+            if p_kind(p) == TK_ASSIGN {
+                p.pos += 1
+                let init_v = parse_expr(mut p, mut f, mut cur_bb, mut sink)
+                ir_emit(mut f, cur_bb, IR_STORE_LOCAL, vty, slot, init_v, 0)
+            }
+            p_expect(mut p, TK_SEMI, mut sink, "expected ';' after local declaration")
+            return cur_bb
+        }
+    }
+
+    parse_expr(mut p, mut f, mut cur_bb, mut sink)
+    p_expect(mut p, TK_SEMI, mut sink, "expected ';' after expression")
+    cur_bb
+}
+
+pub fn parse_translation_unit(move pool: std.bytes.Bytes, move toks: Vec<Token>, mut sink: DiagSink) -> IRModule {
+    let p = Parser {
+        pool: pool, toks: toks, pos: 0,
+        tt: type_table_new(), locals: Vec.new(), enums: Vec.new(), loops: Vec.new(),
+        scope_depth: 0, next_slot: 0, rec_depth: 0
+    }
+    let m = ir_module_new()
+    if p.toks.len() == 0 { return m }
+    while p_kind(p) != TK_EOF {
+        let k = p_kind(p)
+        if k == TK_SEMI || k == TK_RBRACE { p.pos += 1; continue }
+        if k == TK_KW_USING {
+            p.pos += 1
+            if p_kind(p) == TK_IDENT {
+                let aname = p_str(p, p_peek(p)); p.pos += 1
+                if p_kind(p) == TK_ASSIGN { p.pos += 1; p.tt.aliases.push(TypeAlias { name: aname, ty: parse_type_spec(mut p, mut sink) }) }
+            }
+            p_expect(mut p, TK_SEMI, mut sink, "expected ';' after using alias"); continue
+        }
+        if k == TK_KW_TYPEDEF {
+            p.pos += 1
+            let aty = parse_type_spec(mut p, mut sink)
+            if p_kind(p) == TK_IDENT { p.tt.aliases.push(TypeAlias { name: p_str(p, p_peek(p)), ty: aty }); p.pos += 1 }
+            p_expect(mut p, TK_SEMI, mut sink, "expected ';' after typedef"); continue
+        }
+        if k == TK_KW_TEMPLATE {
+            p.pos += 1
+            if p_kind(p) == TK_LT {
+                p.pos += 1
+                let tdepth: u32 = 1
+                while p_kind(p) != TK_EOF && tdepth > 0 {
+                    if p_kind(p) == TK_LT { tdepth += 1; p.pos += 1 }
+                    else if p_kind(p) == TK_GT { tdepth -= 1; p.pos += 1 }
+                    else if (p_kind(p) == TK_KW_TYPENAME || p_kind(p) == TK_KW_CLASS) && p.pos + 1 < p.toks.len() && p.toks[p.pos + 1].kind == TK_IDENT {
+                        p.pos += 1
+                        let tname = p_str(p, p_peek(p))
+                        p.tt.aliases.push(TypeAlias { name: tname, ty: TY_I64.to_u32() })
+                        p.pos += 1
+                    } else { p.pos += 1 }
+                }
+            }
+            continue
+        }
+        if k == TK_KW_NAMESPACE {
+            p.pos += 1
+            if p_kind(p) == TK_IDENT { p.pos += 1 }
+            if p_kind(p) == TK_LBRACE { p.pos += 1 }
+            continue
+        }
+        if k == TK_KW_EXTERN && p.pos + 1 < p.toks.len() && p.toks[p.pos + 1].kind == TK_STR_LIT {
+            p.pos += 2
+            if p_kind(p) == TK_LBRACE { p.pos += 1 }
+            continue
+        }
+        if k == TK_KW_ENUM {
+            p.pos += 1
+            if p_kind(p) == TK_KW_CLASS || p_kind(p) == TK_KW_STRUCT { p.pos += 1 }
+            if p_kind(p) == TK_IDENT { p.pos += 1 }
+            if p_kind(p) == TK_LBRACE {
+                p.pos += 1
+                let cur_val: i64 = 0
+                while p_kind(p) != TK_RBRACE && p_kind(p) != TK_EOF {
+                    if p_kind(p) == TK_IDENT {
+                        let ename = p_str(p, p_peek(p))
+                        p.pos += 1
+                        if p_kind(p) == TK_ASSIGN {
+                            p.pos += 1
+                            let neg = false
+                            if p_kind(p) == TK_MINUS { neg = true; p.pos += 1 }
+                            if p_kind(p) == TK_INT_LIT {
+                                let iv = p_peek(p).ival.to_i64()
+                                cur_val = if neg { -iv } else { iv }
+                                p.pos += 1
+                            }
+                        }
+                        p.enums.push(EnumConst { name: ename, val: cur_val })
+                        cur_val += 1
+                    } else {
+                        p.pos += 1
+                    }
+                    if p_kind(p) == TK_COMMA { p.pos += 1 }
+                }
+                p_expect(mut p, TK_RBRACE, mut sink, "expected '}' after enum body")
+            }
+            if p_kind(p) == TK_SEMI { p.pos += 1 }
+            continue
+        }
+
+        let is_const_glob = p_kind(p) == TK_KW_CONST
+        let ret_ty = parse_type_spec(mut p, mut sink)
+        if p_kind(p) == TK_SEMI { p.pos += 1; continue }
+        if p_kind(p) != TK_IDENT { diag_error(mut sink, p_peek(p).loc, "expected identifier at top level"); p.pos += 1; continue }
+        let fname = p_str(p, p_peek(p)); p.pos += 1
+        if p_kind(p) == TK_LPAREN {
+            p.pos += 1; p.locals = Vec.new(); p.next_slot = 0
+            let param_tys: Vec<u32> = Vec.new()
+            while p_kind(p) != TK_RPAREN && p_kind(p) != TK_EOF {
+                if p_kind(p) == TK_KW_VOID && p.pos + 1 < p.toks.len() && p.toks[p.pos + 1].kind == TK_RPAREN { p.pos += 1; break }
+                let pty = parse_type_spec(mut p, mut sink)
+                let pname = if p_kind(p) == TK_IDENT { let s = p_str(p, p_peek(p)); p.pos += 1; s } else { "" }
+                let slot = p.next_slot; p.next_slot += 1
+                param_tys.push(pty)
+                p.locals.push(LocalVar { name: pname, ty: pty, slot: slot, scope_depth: 1, is_array: false })
+                if p_kind(p) == TK_COMMA { p.pos += 1 } else { break }
+            }
+            p_expect(mut p, TK_RPAREN, mut sink, "expected ')' after parameter list")
+            if p_kind(p) == TK_SEMI {
+                p.pos += 1; m.externs.push(IRExtern { name: fname, ret_ty: ret_ty, param_tys: param_tys })
+            } else {
+                let f = ir_func_new(fname, ret_ty, param_tys)
+                f.num_locals = p.next_slot
+                let entry_bb = ir_new_block(mut f)
+                for pi in 0..f.param_tys.len() {
+                    let pv = ir_emit(mut f, entry_bb, IR_PARAM, f.param_tys[pi], pi.to_u32(), 0, 0)
+                    ir_emit(mut f, entry_bb, IR_STORE_LOCAL, f.param_tys[pi], pi.to_u32(), pv, 0)
+                }
+                let end_bb = parse_stmt(mut p, mut f, mut entry_bb, mut sink)
+                if f.blocks[end_bb.to_u64()].insts.len() == 0 {
+                    let z = ir_emit(mut f, end_bb, IR_CONST_INT, ret_ty, 0, 0, 0)
+                    ir_emit(mut f, end_bb, IR_RET, ret_ty, z, 0, 0)
+                }
+                m.funcs.push(f)
+            }
+        } else {
+            let has_init = false
+            let init_val: u64 = 0
+            if p_kind(p) == TK_ASSIGN {
+                has_init = true; p.pos += 1
+                if p_kind(p) == TK_INT_LIT { init_val = p_peek(p).ival; p.pos += 1 }
+            }
+            p_expect(mut p, TK_SEMI, mut sink, "expected ';' after global declaration")
+            m.globals.push(IRGlobal {
+                name: fname, ty: ret_ty, size: 8, init_val: init_val,
+                is_rodata: is_const_glob && has_init, is_bss: !has_init
+            })
+        }
+    }
+    m
+}

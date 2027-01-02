@@ -1,0 +1,114 @@
+{
+  "env": {
+    "gpu": "NVIDIA A100-SXM4-40GB, 8.0, 580.82.07",
+    "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+    "nvcc": "Cuda compilation tools, release 13.0, V13.0.88",
+    "ptxas": "Cuda compilation tools, release 13.0, V13.0.88",
+    "fio": "fio-3.36",
+    "blood_sdk": "0.0.28 (#de7e0ab5, store vintage #b6a0044a)",
+    "clang_available": false,
+    "ftlc_available": false,
+    "warmup_trials": 20,
+    "timed_trials": 100
+  },
+  "artifacts": {
+    "prismv75_binary_bytes": 1026592,
+    "prismv75_binary_sha256": "fe139e5f6aa9f78b923006c90332ca5d29fcd82407dea8d926550abe19ea1ffb",
+    "codegen_ptx_blood_sha256": "4ee3fac3acacbf3d021d876ea3de80e10fee62dfe8fc046654e09124f51b67e8",
+    "patch_sha256": "9683d2bb5847705c17a325bf30f8fe497be86d2b4671908f0bc6ec4af192728f",
+    "source_zip_bytes": 94837,
+    "source_zip_sha256": "d2d263d8c9509293d1b71d3bcfd7ed00576009866cd78f2376d6c48c72dc9374",
+    "envelope_transfer_bytes": 8388609,
+    "envelope_transfer_sha256": "cf8c459edbf7aa7756c26438f9ccffb2c326d91ede3b39295fa8b7a56dc312b5",
+    "raw_bundle_tar_bytes": 468263,
+    "raw_bundle_tar_sha256": "1949902a10a39c05d5aaaf26abd4e189117a3df822e6eb6dafb6d147c040e617"
+  },
+  "even_load_confirmation": [
+    {
+      "workload": "k_ret",
+      "grid_block_smem": "1x1x1 / 1x1x1 / 0B",
+      "warmup": 20,
+      "trials": 100,
+      "toolchains": "prismv75 v2 + ptxas vs nvcc -arch=sm_80 -O2",
+      "parity": "identical empty kernel"
+    },
+    {
+      "workload": "k_atomics",
+      "grid_block_smem": "1x1x1 / 1x1x1 / 0B",
+      "warmup": 20,
+      "trials": 100,
+      "toolchains": "prismv75 v2 + ptxas vs nvcc -arch=sm_80 -O2",
+      "parity": "identical global+shared add/min/max/cas/f32 ops"
+    },
+    {
+      "workload": "k_shared",
+      "grid_block_smem": "1x1x1 / 32x1x1 / 1024B",
+      "warmup": 20,
+      "trials": 100,
+      "toolchains": "prismv75 v2 + ptxas vs nvcc -arch=sm_80 -O2",
+      "parity": "identical static+extern shared store/barrier/load"
+    },
+    {
+      "workload": "k_half",
+      "grid_block_smem": "1x1x1 / 1x1x1 / 0B",
+      "warmup": 20,
+      "trials": 100,
+      "toolchains": "prismv75 v2 + ptxas vs nvcc -arch=sm_80 -O2",
+      "parity": "identical f16/bf16 cvt+arith ops"
+    },
+    {
+      "workload": "smoke42",
+      "grid_block_smem": "CPU x86_64",
+      "warmup": 5,
+      "trials": 25,
+      "toolchains": "prismv75 v2 vs gcc 13.3.0 -O0/-O2",
+      "parity": "identical C source, rc=42"
+    },
+    {
+      "workload": "loop10m",
+      "grid_block_smem": "CPU x86_64",
+      "warmup": 5,
+      "trials": 25,
+      "toolchains": "prismv75 v2 vs gcc 13.3.0 -O0/-O2",
+      "parity": "identical C source, 10M loop, rc=192"
+    }
+  ],
+  "gpu_launch_bench": {
+    "prism_v2": {
+      "k_ret": { "n": 100, "min_ms": 0.0095, "median_ms": 0.01, "mean_ms": 0.0103, "p95_ms": 0.011, "max_ms": 0.0231 },
+      "k_atomics": { "n": 100, "min_ms": 0.0105, "median_ms": 0.0111, "mean_ms": 0.0113, "p95_ms": 0.0118, "max_ms": 0.0213 },
+      "k_shared": { "n": 100, "min_ms": 0.0102, "median_ms": 0.0109, "mean_ms": 0.0113, "p95_ms": 0.0138, "max_ms": 0.0272 },
+      "k_half": { "n": 100, "min_ms": 0.0104, "median_ms": 0.0111, "mean_ms": 0.0113, "p95_ms": 0.0121, "max_ms": 0.0207 }
+    },
+    "nvcc": {
+      "k_ret": { "n": 100, "min_ms": 0.0093, "median_ms": 0.0103, "mean_ms": 0.0106, "p95_ms": 0.0113, "max_ms": 0.0228 },
+      "k_atomics": { "n": 100, "min_ms": 0.0105, "median_ms": 0.0111, "mean_ms": 0.0119, "p95_ms": 0.012, "max_ms": 0.0735 },
+      "k_shared": { "n": 100, "min_ms": 0.0101, "median_ms": 0.0107, "mean_ms": 0.0109, "p95_ms": 0.0115, "max_ms": 0.0195 },
+      "k_half": { "n": 100, "min_ms": 0.0096, "median_ms": 0.0102, "mean_ms": 0.0106, "p95_ms": 0.0124, "max_ms": 0.0253 }
+    }
+  },
+  "gpu_compile_summary": {
+    "k_ret": { "prism_emit_med_ms": 1.2262, "ptxas_med_ms": 11.8748, "prism_total_med_ms": 13.101, "prism_cubin_bytes": 2984, "nvcc_med_ms": 398.8931, "nvcc_cubin_bytes": 2984 },
+    "k_atomics": { "prism_emit_med_ms": 1.6379, "ptxas_med_ms": 15.5724, "prism_total_med_ms": 17.2103, "prism_cubin_bytes": 4256, "nvcc_med_ms": 401.5895, "nvcc_cubin_bytes": 3744 },
+    "k_shared": { "prism_emit_med_ms": 1.457, "ptxas_med_ms": 14.5397, "prism_total_med_ms": 15.9967, "prism_cubin_bytes": 3744, "nvcc_med_ms": 402.3002, "nvcc_cubin_bytes": 3360 },
+    "k_half": { "prism_emit_med_ms": 2.0012, "ptxas_med_ms": 18.586, "prism_total_med_ms": 20.5872, "prism_cubin_bytes": 5160, "nvcc_med_ms": 647.0807, "nvcc_cubin_bytes": 3112 }
+  },
+  "cpu_compile_and_run_summary": {
+    "smoke42": {
+      "prism_v75_fixed_v2": { "compile_med_ms": 1.1133, "binary_bytes": 4125, "run_med_ms": 0.2175, "rc": 42 },
+      "gcc_O0": { "compile_med_ms": 35.7718, "binary_bytes": 15776, "run_med_ms": 0.6611, "rc": 42 },
+      "gcc_O2": { "compile_med_ms": 36.9432, "binary_bytes": 15776, "run_med_ms": 0.6498, "rc": 42 }
+    },
+    "loop10m": {
+      "prism_v75_fixed_v2": { "compile_med_ms": 0.9899, "binary_bytes": 4184, "run_med_ms": 7.304, "rc": 192 },
+      "gcc_O0": { "compile_med_ms": 36.0912, "binary_bytes": 15776, "run_med_ms": 32.8668, "rc": 192 },
+      "gcc_O2": { "compile_med_ms": 38.0913, "binary_bytes": 15776, "run_med_ms": 0.6757, "rc": 192 }
+    }
+  },
+  "fio_storage_baseline": {
+    "seq_write_1m_128m": { "direct": true, "io_bytes": 134217728, "bw_mib_s": 2000.0, "iops": 2000.0, "clat_mean_us": 1890.1 },
+    "seq_read_1m_128m": { "direct": true, "io_bytes": 134217728, "bw_mib_s": 4571.43, "iops": 4571.43, "clat_mean_us": 792.14 },
+    "rand_write_4k_64m": { "direct": true, "io_bytes": 3496402944, "bw_mib_s": 666.75, "iops": 170688.66, "clat_mean_us": 88.63 },
+    "rand_read_4k_64m": { "direct": true, "io_bytes": 3733516288, "bw_mib_s": 711.97, "iops": 182264.15, "clat_mean_us": 82.96 }
+  }
+}

@@ -1,0 +1,1390 @@
+// Prism v73 — Native Blood (.blood) Language Frontend (Lexer, Parser, Type Resolver & PrismIR v3 Lowerer)
+// Compiles Blood source files directly to PrismIR v3 -> x86_64 Linux ELF64 / macOS Mach-O / Windows PE32+/COFF
+// with zero external Blood SDK required at compile time.
+namespace prismv75
+
+// Blood token kinds
+const BTK_EOF: u16 = 0
+const BTK_IDENT: u16 = 1
+const BTK_INT: u16 = 2
+const BTK_FLOAT: u16 = 3
+const BTK_STR: u16 = 4
+// Keywords
+const BTK_FN: u16 = 10
+const BTK_PUB: u16 = 11
+const BTK_PRIV: u16 = 12
+const BTK_LET: u16 = 13
+const BTK_MUT: u16 = 14
+const BTK_CONST: u16 = 15
+const BTK_STRUCT: u16 = 16
+const BTK_IF: u16 = 17
+const BTK_ELSE: u16 = 18
+const BTK_WHILE: u16 = 19
+const BTK_LOOP: u16 = 20
+const BTK_FOR: u16 = 21
+const BTK_IN: u16 = 22
+const BTK_MATCH: u16 = 23
+const BTK_RETURN: u16 = 24
+const BTK_BREAK: u16 = 25
+const BTK_CONTINUE: u16 = 26
+const BTK_TRUE: u16 = 27
+const BTK_FALSE: u16 = 28
+const BTK_NAMESPACE: u16 = 29
+const BTK_MOVE: u16 = 30
+const BTK_NEEDS: u16 = 31
+const BTK_FAILS: u16 = 32
+const BTK_AS: u16 = 33
+const BTK_ENUM: u16 = 34
+const BTK_EXTERN: u16 = 35
+const BTK_USE: u16 = 36
+// Punctuators
+const BTK_LPAREN: u16 = 40
+const BTK_RPAREN: u16 = 41
+const BTK_LBRACE: u16 = 42
+const BTK_RBRACE: u16 = 43
+const BTK_LBRACK: u16 = 44
+const BTK_RBRACK: u16 = 45
+const BTK_COMMA: u16 = 46
+const BTK_SEMI: u16 = 47
+const BTK_COLON: u16 = 48
+const BTK_DOT: u16 = 49
+const BTK_DOTDOT: u16 = 50
+const BTK_DOTDOTEQ: u16 = 51
+const BTK_ARROW: u16 = 52
+const BTK_FATARROW: u16 = 53
+const BTK_AT: u16 = 54
+const BTK_COLON_COLON: u16 = 55
+const BTK_PLUS: u16 = 60
+const BTK_MINUS: u16 = 61
+const BTK_STAR: u16 = 62
+const BTK_SLASH: u16 = 63
+const BTK_PERCENT: u16 = 64
+const BTK_AMP: u16 = 65
+const BTK_PIPE: u16 = 66
+const BTK_CARET: u16 = 67
+const BTK_TILDE: u16 = 68
+const BTK_BANG: u16 = 69
+const BTK_EQ: u16 = 70
+const BTK_EQEQ: u16 = 71
+const BTK_NE: u16 = 72
+const BTK_LT: u16 = 73
+const BTK_LE: u16 = 74
+const BTK_GT: u16 = 75
+const BTK_GE: u16 = 76
+const BTK_SHL: u16 = 77
+const BTK_SHR: u16 = 78
+const BTK_ANDAND: u16 = 79
+const BTK_OROR: u16 = 80
+const BTK_PLUSEQ: u16 = 81
+const BTK_MINUSEQ: u16 = 82
+const BTK_STAREQ: u16 = 83
+const BTK_SLASHEQ: u16 = 84
+const BTK_PERCENTEQ: u16 = 85
+const BTK_AMPEQ: u16 = 86
+const BTK_PIPEEQ: u16 = 87
+const BTK_CARETEQ: u16 = 88
+const BTK_SHLEQ: u16 = 89
+const BTK_SHREQ: u16 = 90
+
+@derive(Copy)
+struct BToken {
+    kind: u16,
+    off: u64,
+    len: u64,
+    ival: u64,
+    fbits: u64,
+    line: u32,
+    line_start: bool
+}
+
+priv fn b_is_ident_start(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+priv fn b_is_ident_cont(c: u8) -> bool {
+    b_is_ident_start(c) || (c >= 48 && c <= 57)
+}
+
+priv fn b_is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn b_hex_val(c: u8) -> i64 {
+    if c >= 48 && c <= 57 { (c - 48).to_i64() }
+    else if c >= 65 && c <= 70 { (c - 55).to_i64() }
+    else if c >= 97 && c <= 102 { (c - 87).to_i64() }
+    else { -1 }
+}
+
+priv fn b_kw(buf: [u8], off: u64, len: u64) -> u16 {
+    if len < 2 || len > 9 { return BTK_IDENT }
+    let c0 = buf[off]
+    match c0 {
+        97  => { if len == 2 && bytes_eq_str(buf, off, len, "as") { BTK_AS } else { BTK_IDENT } },
+        98  => { if len == 5 && bytes_eq_str(buf, off, len, "break") { BTK_BREAK } else { BTK_IDENT } },
+        99  => {
+            if len == 5 && bytes_eq_str(buf, off, len, "const") { BTK_CONST }
+            else if len == 8 && bytes_eq_str(buf, off, len, "continue") { BTK_CONTINUE }
+            else { BTK_IDENT }
+        },
+        101 => {
+            if len == 4 && bytes_eq_str(buf, off, len, "else") { BTK_ELSE }
+            else if len == 4 && bytes_eq_str(buf, off, len, "enum") { BTK_ENUM }
+            else if len == 6 && bytes_eq_str(buf, off, len, "extern") { BTK_EXTERN }
+            else { BTK_IDENT }
+        },
+        102 => {
+            if len == 2 && bytes_eq_str(buf, off, len, "fn") { BTK_FN }
+            else if len == 3 && bytes_eq_str(buf, off, len, "for") { BTK_FOR }
+            else if len == 5 && bytes_eq_str(buf, off, len, "false") { BTK_FALSE }
+            else if len == 5 && bytes_eq_str(buf, off, len, "fails") { BTK_FAILS }
+            else { BTK_IDENT }
+        },
+        105 => {
+            if len == 2 && bytes_eq_str(buf, off, len, "if") { BTK_IF }
+            else if len == 2 && bytes_eq_str(buf, off, len, "in") { BTK_IN }
+            else { BTK_IDENT }
+        },
+        108 => {
+            if len == 3 && bytes_eq_str(buf, off, len, "let") { BTK_LET }
+            else if len == 4 && bytes_eq_str(buf, off, len, "loop") { BTK_LOOP }
+            else { BTK_IDENT }
+        },
+        109 => {
+            if len == 3 && bytes_eq_str(buf, off, len, "mut") { BTK_MUT }
+            else if len == 4 && bytes_eq_str(buf, off, len, "move") { BTK_MOVE }
+            else if len == 5 && bytes_eq_str(buf, off, len, "match") { BTK_MATCH }
+            else { BTK_IDENT }
+        },
+        110 => {
+            if len == 5 && bytes_eq_str(buf, off, len, "needs") { BTK_NEEDS }
+            else if len == 9 && bytes_eq_str(buf, off, len, "namespace") { BTK_NAMESPACE }
+            else { BTK_IDENT }
+        },
+        112 => {
+            if len == 3 && bytes_eq_str(buf, off, len, "pub") { BTK_PUB }
+            else if len == 4 && bytes_eq_str(buf, off, len, "priv") { BTK_PRIV }
+            else { BTK_IDENT }
+        },
+        114 => { if len == 6 && bytes_eq_str(buf, off, len, "return") { BTK_RETURN } else { BTK_IDENT } },
+        115 => { if len == 6 && bytes_eq_str(buf, off, len, "struct") { BTK_STRUCT } else { BTK_IDENT } },
+        116 => { if len == 4 && bytes_eq_str(buf, off, len, "true") { BTK_TRUE } else { BTK_IDENT } },
+        117 => { if len == 3 && bytes_eq_str(buf, off, len, "use") { BTK_USE } else { BTK_IDENT } },
+        119 => { if len == 5 && bytes_eq_str(buf, off, len, "while") { BTK_WHILE } else { BTK_IDENT } },
+        _ => BTK_IDENT
+    }
+}
+
+priv fn b_lex(src: [u8]) -> Vec<BToken> {
+    let toks: Vec<BToken> = Vec.with_capacity(src.len() / 4 + 16)
+    let n = src.len()
+    let i: u64 = 0
+    let line: u32 = 1
+    let line_start = true
+    while i < n {
+        let c = src[i]
+        if c == 32 || c == 9 || c == 13 { i += 1; continue }
+        if c == 10 { line += 1; line_start = true; i += 1; continue }
+        // Comments
+        if c == 47 && i + 1 < n && src[i + 1] == 47 {
+            i += 2
+            while i < n && src[i] != 10 { i += 1 }
+            continue
+        }
+        if c == 47 && i + 1 < n && src[i + 1] == 42 {
+            i += 2
+            while i + 1 < n && !(src[i] == 42 && src[i + 1] == 47) {
+                if src[i] == 10 { line += 1; line_start = true }
+                i += 1
+            }
+            if i + 1 < n { i += 2 } else { i = n }
+            continue
+        }
+        let ls = line_start
+        line_start = false
+        let start = i
+        // Identifiers & keywords
+        if b_is_ident_start(c) {
+            i += 1
+            while i < n && b_is_ident_cont(src[i]) { i += 1 }
+            let k = b_kw(src, start, i - start)
+            toks.push(BToken { kind: k, off: start, len: i - start, ival: 0, fbits: 0, line: line, line_start: ls })
+            continue
+        }
+        // String literals
+        if c == 34 {
+            i += 1
+            while i < n && src[i] != 34 {
+                if src[i] == 92 && i + 1 < n { i += 2 } else { if src[i] == 10 { line += 1 }; i += 1 }
+            }
+            if i < n { i += 1 }
+            toks.push(BToken { kind: BTK_STR, off: start, len: i - start, ival: 0, fbits: 0, line: line, line_start: ls })
+            continue
+        }
+        // Numbers (hex, bin, dec, float with optional Blood suffixes like u64/i32/f64)
+        if b_is_digit(c) {
+            if c == 48 && i + 1 < n && (src[i + 1] == 120 || src[i + 1] == 88) {
+                i += 2
+                let v: u64 = 0
+                while i < n {
+                    if src[i] == 95 { i += 1; continue }
+                    let hv = b_hex_val(src[i])
+                    if hv < 0 { break }
+                    v = (v << 4) | hv.to_u64()
+                    i += 1
+                }
+                while i < n && b_is_ident_cont(src[i]) { i += 1 }
+                toks.push(BToken { kind: BTK_INT, off: start, len: i - start, ival: v, fbits: 0, line: line, line_start: ls })
+                continue
+            }
+            if c == 48 && i + 1 < n && (src[i + 1] == 98 || src[i + 1] == 66) {
+                i += 2
+                let v: u64 = 0
+                while i < n && (src[i] == 48 || src[i] == 49 || src[i] == 95) {
+                    if src[i] != 95 { v = (v << 1) | (src[i] - 48).to_u64() }
+                    i += 1
+                }
+                while i < n && b_is_ident_cont(src[i]) { i += 1 }
+                toks.push(BToken { kind: BTK_INT, off: start, len: i - start, ival: v, fbits: 0, line: line, line_start: ls })
+                continue
+            }
+            let iv: u64 = 0
+            let fv: f64 = 0.0
+            let is_flt = false
+            while i < n && (b_is_digit(src[i]) || src[i] == 95) {
+                if src[i] != 95 {
+                    let d = (src[i] - 48).to_u64()
+                    iv = iv * 10 + d
+                    fv = fv * 10.0 + d.to_f64()
+                }
+                i += 1
+            }
+            if i + 1 < n && src[i] == 46 && b_is_digit(src[i + 1]) {
+                is_flt = true
+                i += 1
+                let place: f64 = 0.1
+                while i < n && (b_is_digit(src[i]) || src[i] == 95) {
+                    if src[i] != 95 {
+                        fv = fv + (src[i] - 48).to_f64() * place
+                        place = place * 0.1
+                    }
+                    i += 1
+                }
+            }
+            if i < n && (src[i] == 101 || src[i] == 69) {
+                is_flt = true
+                i += 1
+                let neg_e = false
+                if i < n && (src[i] == 45 || src[i] == 43) { neg_e = src[i] == 45; i += 1 }
+                let ev: i64 = 0
+                while i < n && b_is_digit(src[i]) {
+                    if ev < 400 { ev = ev * 10 + (src[i] - 48).to_i64() }
+                    i += 1
+                }
+                if ev > 350 {
+                    if neg_e { fv = 0.0 } else { fv = 1.0e308 * 10.0 }
+                } else {
+                    let ei: i64 = 0
+                    while ei < ev {
+                        if neg_e { fv = fv * 0.1 } else { fv = fv * 10.0 }
+                        ei += 1
+                    }
+                }
+            }
+            if i < n && (src[i] == 102 || src[i] == 70) { is_flt = true }
+            while i < n && b_is_ident_cont(src[i]) { i += 1 }
+            if is_flt {
+                toks.push(BToken { kind: BTK_FLOAT, off: start, len: i - start, ival: 0, fbits: fv.to_bits(), line: line, line_start: ls })
+            } else {
+                toks.push(BToken { kind: BTK_INT, off: start, len: i - start, ival: iv, fbits: 0, line: line, line_start: ls })
+            }
+            continue
+        }
+        // Punctuators
+        let k: u16 = BTK_EOF
+        let c1: u8 = if i + 1 < n { src[i + 1] } else { 0 }
+        let c2: u8 = if i + 2 < n { src[i + 2] } else { 0 }
+        i += 1
+        match c {
+            40 => k = BTK_LPAREN,
+            41 => k = BTK_RPAREN,
+            123 => k = BTK_LBRACE,
+            125 => k = BTK_RBRACE,
+            91 => k = BTK_LBRACK,
+            93 => k = BTK_RBRACK,
+            44 => k = BTK_COMMA,
+            59 => k = BTK_SEMI,
+            58 => { if c1 == 58 { k = BTK_COLON_COLON; i += 1 } else { k = BTK_COLON } },
+            64 => k = BTK_AT,
+            126 => k = BTK_TILDE,
+            46 => {
+                if c1 == 46 && c2 == 61 { k = BTK_DOTDOTEQ; i += 2 }
+                else if c1 == 46 { k = BTK_DOTDOT; i += 1 }
+                else { k = BTK_DOT }
+            },
+            43 => { if c1 == 61 { k = BTK_PLUSEQ; i += 1 } else { k = BTK_PLUS } },
+            45 => {
+                if c1 == 62 { k = BTK_ARROW; i += 1 }
+                else if c1 == 61 { k = BTK_MINUSEQ; i += 1 }
+                else { k = BTK_MINUS }
+            },
+            42 => { if c1 == 61 { k = BTK_STAREQ; i += 1 } else { k = BTK_STAR } },
+            47 => { if c1 == 61 { k = BTK_SLASHEQ; i += 1 } else { k = BTK_SLASH } },
+            37 => { if c1 == 61 { k = BTK_PERCENTEQ; i += 1 } else { k = BTK_PERCENT } },
+            38 => {
+                if c1 == 38 { k = BTK_ANDAND; i += 1 }
+                else if c1 == 61 { k = BTK_AMPEQ; i += 1 }
+                else { k = BTK_AMP }
+            },
+            124 => {
+                if c1 == 124 { k = BTK_OROR; i += 1 }
+                else if c1 == 61 { k = BTK_PIPEEQ; i += 1 }
+                else { k = BTK_PIPE }
+            },
+            94 => { if c1 == 61 { k = BTK_CARETEQ; i += 1 } else { k = BTK_CARET } },
+            33 => { if c1 == 61 { k = BTK_NE; i += 1 } else { k = BTK_BANG } },
+            61 => {
+                if c1 == 61 { k = BTK_EQEQ; i += 1 }
+                else if c1 == 62 { k = BTK_FATARROW; i += 1 }
+                else { k = BTK_EQ }
+            },
+            60 => {
+                if c1 == 60 && c2 == 61 { k = BTK_SHLEQ; i += 2 }
+                else if c1 == 60 { k = BTK_SHL; i += 1 }
+                else if c1 == 61 { k = BTK_LE; i += 1 }
+                else { k = BTK_LT }
+            },
+            62 => {
+                if c1 == 62 && c2 == 61 { k = BTK_SHREQ; i += 2 }
+                else if c1 == 62 { k = BTK_SHR; i += 1 }
+                else if c1 == 61 { k = BTK_GE; i += 1 }
+                else { k = BTK_GT }
+            },
+            _ => continue
+        }
+        toks.push(BToken { kind: k, off: start, len: i - start, ival: 0, fbits: 0, line: line, line_start: ls })
+    }
+    toks.push(BToken { kind: BTK_EOF, off: n, len: 0, ival: 0, fbits: 0, line: line, line_start: true })
+    toks
+}
+
+struct BConst {
+    name: str,
+    ty: u32,
+    ival: u64,
+    fbits: u64
+}
+
+struct BField {
+    name: str,
+    ty: u32,
+    slot_off: u32
+}
+
+struct BStruct {
+    name: str,
+    fields: Vec<BField>
+}
+
+struct BLocal {
+    name: str,
+    ty: u32,
+    struct_id: i32,
+    slot: u32,
+    scope: u32
+}
+
+struct BFnSig {
+    name: str,
+    ret_ty: u32
+}
+
+@derive(Copy)
+struct BLoop {
+    break_bb: u32,
+    cont_bb: u32
+}
+
+struct BParser {
+    src: std.bytes.Bytes,
+    toks: Vec<BToken>,
+    pos: u64,
+    consts: Vec<BConst>,
+    structs: Vec<BStruct>,
+    fns: Vec<BFnSig>,
+    locals: Vec<BLocal>,
+    scope: u32,
+    loops: Vec<BLoop>,
+    depth: u32
+}
+
+priv fn bp_tok(p: BParser, off: u64) -> BToken {
+    let idx = p.pos + off
+    if idx < p.toks.len() { p.toks[idx] } else { p.toks[p.toks.len() - 1] }
+}
+
+priv fn bp_str(p: BParser, t: BToken) -> str {
+    let sv = p.src.view_of()
+    let b = std.bytes.Bytes.with_capacity(t.len)
+    if t.off + t.len <= sv.len() { b.push_bytes(sv[t.off..(t.off + t.len)]) }
+    b.to_str() ?? ""
+}
+
+priv fn bp_type_from_name(p: BParser, s: str) -> u32 {
+    if s == "void" { return TY_VOID.to_u32() }
+    if s == "bool" { return TY_BOOL.to_u32() }
+    if s == "i8" { return TY_I8.to_u32() }
+    if s == "u8" { return TY_U8.to_u32() }
+    if s == "i16" { return TY_I16.to_u32() }
+    if s == "u16" { return TY_U16.to_u32() }
+    if s == "i32" { return TY_I32.to_u32() }
+    if s == "u32" { return TY_U32.to_u32() }
+    if s == "i64" { return TY_I64.to_u32() }
+    if s == "u64" { return TY_U64.to_u32() }
+    if s == "f32" { return TY_F32.to_u32() }
+    if s == "f64" { return TY_F64.to_u32() }
+    for si in 0..p.structs.len() {
+        if p.structs[si].name == s { return (1000 + si).to_u32() }
+    }
+    TY_I64.to_u32()
+}
+
+priv fn bp_is_float_ty(ty: u32) -> bool { ty == TY_F32.to_u32() || ty == TY_F64.to_u32() }
+
+priv fn bp_parse_type(mut p: BParser) -> u32 {
+    if bp_tok(p, 0).kind == BTK_LPAREN && bp_tok(p, 1).kind == BTK_RPAREN {
+        p.pos += 2
+        return TY_VOID.to_u32()
+    }
+    if bp_tok(p, 0).kind == BTK_IDENT {
+        let name = bp_str(p, bp_tok(p, 0))
+        p.pos += 1
+        // Skip generic params <...> or dotted paths
+        while bp_tok(p, 0).kind == BTK_DOT && bp_tok(p, 1).kind == BTK_IDENT {
+            p.pos += 2
+        }
+        if bp_tok(p, 0).kind == BTK_LT {
+            let d: u32 = 1; p.pos += 1
+            while bp_tok(p, 0).kind != BTK_EOF && d > 0 {
+                if bp_tok(p, 0).kind == BTK_LT { d += 1 }
+                else if bp_tok(p, 0).kind == BTK_GT { d -= 1 }
+                p.pos += 1
+            }
+        }
+        return bp_type_from_name(p, name)
+    }
+    TY_I64.to_u32()
+}
+
+priv fn bp_find_local(p: BParser, name: str) -> i64 {
+    let i = p.locals.len()
+    while i > 0 {
+        i -= 1
+        if p.locals[i].name == name { return i.to_i64() }
+    }
+    -1
+}
+
+priv fn bp_find_struct(p: BParser, name: str) -> i32 {
+    for i in 0..p.structs.len() {
+        if p.structs[i].name == name { return i.to_i32() }
+    }
+    -1
+}
+
+priv fn bp_find_field(p: BParser, sid: i32, fname: str) -> i32 {
+    if sid < 0 || sid.to_u64() >= p.structs.len() { return -1 }
+    let st = p.structs[sid.to_u64()]
+    for fi in 0..st.fields.len() {
+        if st.fields[fi].name == fname { return fi.to_i32() }
+    }
+    -1
+}
+
+priv fn bp_find_fn_ret(p: BParser, name: str) -> u32 {
+    for fi in 0..p.fns.len() {
+        if p.fns[fi].name == name { return p.fns[fi].ret_ty }
+    }
+    TY_I64.to_u32()
+}
+
+priv fn bp_block_ends_term(f: IRFunc, bb: u32) -> bool {
+    let insts = f.blocks[bb.to_u64()].insts
+    if insts.len() == 0 { return false }
+    let op = insts[insts.len() - 1].op
+    op == IR_RET || op == IR_BR || op == IR_BR_COND
+}
+
+priv fn bp_skip_balanced(mut p: BParser, open_k: u16, close_k: u16) {
+    if bp_tok(p, 0).kind != open_k { return }
+    let d: u32 = 1; p.pos += 1
+    while bp_tok(p, 0).kind != BTK_EOF && d > 0 {
+        if bp_tok(p, 0).kind == open_k { d += 1 }
+        else if bp_tok(p, 0).kind == close_k { d -= 1 }
+        p.pos += 1
+    }
+}
+
+priv fn bp_eval_const_int(mut p: BParser) -> i64 {
+    let neg = false
+    if bp_tok(p, 0).kind == BTK_MINUS { neg = true; p.pos += 1 }
+    let v: i64 = 0
+    let t = bp_tok(p, 0)
+    if t.kind == BTK_INT { v = t.ival.to_i64(); p.pos += 1 }
+    else if t.kind == BTK_TRUE { v = 1; p.pos += 1 }
+    else if t.kind == BTK_FALSE { v = 0; p.pos += 1 }
+    else if t.kind == BTK_IDENT {
+        let nm = bp_str(p, t); p.pos += 1
+        for c in p.consts { if c.name == nm { v = c.ival.to_i64(); break } }
+    }
+    if neg { 0 - v } else { v }
+}
+
+// Expressions (cur_bb passed as mut u32 via 1-element helper or returned; Blood supports mut params!)
+priv fn bp_parse_expr(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    if p.depth >= 256 {
+        diag_error(mut sink, Loc { file_id: 0, line: bp_tok(p, 0).line, col: 1, offset: 0, len: 0 }, "Blood expression nesting limit exceeded (max 256)")
+        return ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+    }
+    p.depth += 1
+    let v = bp_parse_or(mut p, mut f, mut bb, mut sink)
+    p.depth -= 1
+    v
+}
+
+priv fn bp_parse_or(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_and(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_OROR {
+        p.pos += 1
+        let rhs_bb = ir_new_block(mut f)
+        let merge_bb = ir_new_block(mut f)
+        let res_slot = f.num_locals; f.num_locals += 1
+        let one = ir_emit(mut f, bb, IR_CONST_INT, TY_BOOL.to_u32(), 0, 0, 1)
+        ir_emit(mut f, bb, IR_STORE_LOCAL, TY_BOOL.to_u32(), res_slot, one, 0)
+        ir_emit(mut f, bb, IR_BR_COND, TY_VOID.to_u32(), lhs, merge_bb, rhs_bb.to_u64())
+        let rbb = rhs_bb
+        let rhs = bp_parse_and(mut p, mut f, mut rbb, mut sink)
+        let zero = ir_emit(mut f, rbb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+        let rb = ir_emit(mut f, rbb, IR_CMP_NE, TY_BOOL.to_u32(), rhs, zero, 0)
+        ir_emit(mut f, rbb, IR_STORE_LOCAL, TY_BOOL.to_u32(), res_slot, rb, 0)
+        ir_emit(mut f, rbb, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        bb = merge_bb
+        lhs = ir_emit(mut f, bb, IR_LOAD_LOCAL, TY_BOOL.to_u32(), res_slot, 0, 0)
+    }
+    lhs
+}
+
+priv fn bp_parse_and(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_bitor(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_ANDAND {
+        p.pos += 1
+        let rhs_bb = ir_new_block(mut f)
+        let merge_bb = ir_new_block(mut f)
+        let res_slot = f.num_locals; f.num_locals += 1
+        let zero = ir_emit(mut f, bb, IR_CONST_INT, TY_BOOL.to_u32(), 0, 0, 0)
+        ir_emit(mut f, bb, IR_STORE_LOCAL, TY_BOOL.to_u32(), res_slot, zero, 0)
+        ir_emit(mut f, bb, IR_BR_COND, TY_VOID.to_u32(), lhs, rhs_bb, merge_bb.to_u64())
+        let rbb = rhs_bb
+        let rhs = bp_parse_bitor(mut p, mut f, mut rbb, mut sink)
+        let z2 = ir_emit(mut f, rbb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+        let rb = ir_emit(mut f, rbb, IR_CMP_NE, TY_BOOL.to_u32(), rhs, z2, 0)
+        ir_emit(mut f, rbb, IR_STORE_LOCAL, TY_BOOL.to_u32(), res_slot, rb, 0)
+        ir_emit(mut f, rbb, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        bb = merge_bb
+        lhs = ir_emit(mut f, bb, IR_LOAD_LOCAL, TY_BOOL.to_u32(), res_slot, 0, 0)
+    }
+    lhs
+}
+
+priv fn bp_parse_bitor(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_bitxor(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_PIPE {
+        p.pos += 1
+        let rhs = bp_parse_bitxor(mut p, mut f, mut bb, mut sink)
+        lhs = ir_emit(mut f, bb, IR_OR, TY_I64.to_u32(), lhs, rhs, 0)
+    }
+    lhs
+}
+
+priv fn bp_parse_bitxor(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_bitand(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_CARET {
+        p.pos += 1
+        let rhs = bp_parse_bitand(mut p, mut f, mut bb, mut sink)
+        lhs = ir_emit(mut f, bb, IR_XOR, TY_I64.to_u32(), lhs, rhs, 0)
+    }
+    lhs
+}
+
+priv fn bp_parse_bitand(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_cmp(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_AMP {
+        p.pos += 1
+        let rhs = bp_parse_cmp(mut p, mut f, mut bb, mut sink)
+        lhs = ir_emit(mut f, bb, IR_AND, TY_I64.to_u32(), lhs, rhs, 0)
+    }
+    lhs
+}
+
+priv fn bp_parse_cmp(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_shift(mut p, mut f, mut bb, mut sink)
+    let k = bp_tok(p, 0).kind
+    while k == BTK_EQEQ || k == BTK_NE || k == BTK_LT || k == BTK_LE || k == BTK_GT || k == BTK_GE {
+        p.pos += 1
+        let rhs = bp_parse_shift(mut p, mut f, mut bb, mut sink)
+        let is_f = bp_is_float_ty(ir_vreg_ty(f, lhs)) || bp_is_float_ty(ir_vreg_ty(f, rhs))
+        if is_f {
+            let fl = if bp_is_float_ty(ir_vreg_ty(f, lhs)) { lhs } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), lhs, 0, 0) }
+            let fr = if bp_is_float_ty(ir_vreg_ty(f, rhs)) { rhs } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), rhs, 0, 0) }
+            if k == BTK_EQEQ { lhs = ir_emit(mut f, bb, IR_FCMP_EQ, TY_BOOL.to_u32(), fl, fr, 0) }
+            else if k == BTK_NE {
+                let eq = ir_emit(mut f, bb, IR_FCMP_EQ, TY_BOOL.to_u32(), fl, fr, 0)
+                let z = ir_emit(mut f, bb, IR_CONST_INT, TY_BOOL.to_u32(), 0, 0, 0)
+                lhs = ir_emit(mut f, bb, IR_CMP_EQ, TY_BOOL.to_u32(), eq, z, 0)
+            }
+            else if k == BTK_LT { lhs = ir_emit(mut f, bb, IR_FCMP_LT, TY_BOOL.to_u32(), fl, fr, 0) }
+            else if k == BTK_LE { lhs = ir_emit(mut f, bb, IR_FCMP_LE, TY_BOOL.to_u32(), fl, fr, 0) }
+            else if k == BTK_GT { lhs = ir_emit(mut f, bb, IR_FCMP_LT, TY_BOOL.to_u32(), fr, fl, 0) }
+            else { lhs = ir_emit(mut f, bb, IR_FCMP_LE, TY_BOOL.to_u32(), fr, fl, 0) }
+        } else {
+            let op: u8 = match k {
+                BTK_EQEQ => IR_CMP_EQ,
+                BTK_NE   => IR_CMP_NE,
+                BTK_LT   => IR_CMP_LT,
+                BTK_LE   => IR_CMP_LE,
+                BTK_GT   => IR_CMP_GT,
+                _        => IR_CMP_GE
+            }
+            lhs = ir_emit(mut f, bb, op, TY_BOOL.to_u32(), lhs, rhs, 0)
+        }
+        k = bp_tok(p, 0).kind
+    }
+    lhs
+}
+
+priv fn bp_parse_shift(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_add(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_SHL || bp_tok(p, 0).kind == BTK_SHR {
+        let k = bp_tok(p, 0).kind
+        p.pos += 1
+        let rhs = bp_parse_add(mut p, mut f, mut bb, mut sink)
+        lhs = ir_emit(mut f, bb, if k == BTK_SHL { IR_SHL } else { IR_SHR }, TY_I64.to_u32(), lhs, rhs, 0)
+    }
+    lhs
+}
+
+priv fn bp_parse_add(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_mul(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_PLUS || bp_tok(p, 0).kind == BTK_MINUS {
+        let k = bp_tok(p, 0).kind
+        p.pos += 1
+        let rhs = bp_parse_mul(mut p, mut f, mut bb, mut sink)
+        let is_f = bp_is_float_ty(ir_vreg_ty(f, lhs)) || bp_is_float_ty(ir_vreg_ty(f, rhs))
+        if is_f {
+            let fl = if bp_is_float_ty(ir_vreg_ty(f, lhs)) { lhs } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), lhs, 0, 0) }
+            let fr = if bp_is_float_ty(ir_vreg_ty(f, rhs)) { rhs } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), rhs, 0, 0) }
+            lhs = ir_emit(mut f, bb, if k == BTK_PLUS { IR_FADD } else { IR_FSUB }, TY_F64.to_u32(), fl, fr, 0)
+        } else {
+            lhs = ir_emit(mut f, bb, if k == BTK_PLUS { IR_ADD } else { IR_SUB }, TY_I64.to_u32(), lhs, rhs, 0)
+        }
+    }
+    lhs
+}
+
+priv fn bp_parse_mul(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let lhs = bp_parse_unary(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_STAR || bp_tok(p, 0).kind == BTK_SLASH || bp_tok(p, 0).kind == BTK_PERCENT {
+        let k = bp_tok(p, 0).kind
+        p.pos += 1
+        let rhs = bp_parse_unary(mut p, mut f, mut bb, mut sink)
+        let is_f = bp_is_float_ty(ir_vreg_ty(f, lhs)) || bp_is_float_ty(ir_vreg_ty(f, rhs))
+        if is_f {
+            let fl = if bp_is_float_ty(ir_vreg_ty(f, lhs)) { lhs } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), lhs, 0, 0) }
+            let fr = if bp_is_float_ty(ir_vreg_ty(f, rhs)) { rhs } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), rhs, 0, 0) }
+            lhs = ir_emit(mut f, bb, if k == BTK_STAR { IR_FMUL } else { IR_FDIV }, TY_F64.to_u32(), fl, fr, 0)
+        } else {
+            let op: u8 = if k == BTK_STAR { IR_MUL } else if k == BTK_SLASH { IR_SDIV } else { IR_SREM }
+            lhs = ir_emit(mut f, bb, op, TY_I64.to_u32(), lhs, rhs, 0)
+        }
+    }
+    lhs
+}
+
+priv fn bp_parse_unary(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let k = bp_tok(p, 0).kind
+    if k == BTK_MINUS {
+        p.pos += 1
+        let v = bp_parse_unary(mut p, mut f, mut bb, mut sink)
+        if bp_is_float_ty(ir_vreg_ty(f, v)) { return ir_emit(mut f, bb, IR_FNEG, TY_F64.to_u32(), v, 0, 0) }
+        return ir_emit(mut f, bb, IR_NEG, TY_I64.to_u32(), v, 0, 0)
+    }
+    if k == BTK_BANG {
+        p.pos += 1
+        let v = bp_parse_unary(mut p, mut f, mut bb, mut sink)
+        let z = ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+        return ir_emit(mut f, bb, IR_CMP_EQ, TY_BOOL.to_u32(), v, z, 0)
+    }
+    if k == BTK_TILDE {
+        p.pos += 1
+        let v = bp_parse_unary(mut p, mut f, mut bb, mut sink)
+        return ir_emit(mut f, bb, IR_BITNOT, TY_I64.to_u32(), v, 0, 0)
+    }
+    if k == BTK_MOVE || k == BTK_MUT {
+        p.pos += 1
+        return bp_parse_unary(mut p, mut f, mut bb, mut sink)
+    }
+    bp_parse_postfix(mut p, mut f, mut bb, mut sink)
+}
+
+priv fn bp_parse_postfix(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let v = bp_parse_primary(mut p, mut f, mut bb, mut sink)
+    while bp_tok(p, 0).kind == BTK_DOT || bp_tok(p, 0).kind == BTK_AS {
+        if bp_tok(p, 0).kind == BTK_AS {
+            p.pos += 1
+            let dst_ty = bp_parse_type(mut p)
+            let src_f = bp_is_float_ty(ir_vreg_ty(f, v))
+            let dst_f = bp_is_float_ty(dst_ty)
+            if !src_f && dst_f { v = ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), v, 0, 0) }
+            else if src_f && !dst_f { v = ir_emit(mut f, bb, IR_F2I, TY_I64.to_u32(), v, 0, 0) }
+            continue
+        }
+        p.pos += 1 // consume '.'
+        let mname = bp_str(p, bp_tok(p, 0))
+        p.pos += 1
+        if bp_tok(p, 0).kind == BTK_LPAREN {
+            p.pos += 1
+            if bp_tok(p, 0).kind == BTK_RPAREN { p.pos += 1 }
+            // Blood numeric conversion methods (.to_f64(), .to_i64(), .to_u8(), ...)
+            if mname == "to_f64" || mname == "to_f32" {
+                if !bp_is_float_ty(ir_vreg_ty(f, v)) { v = ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), v, 0, 0) }
+            } else if mname == "to_i64" || mname == "to_u64" || mname == "to_i32" || mname == "to_u32" || mname == "to_i16" || mname == "to_u16" || mname == "to_i8" || mname == "to_u8" {
+                if bp_is_float_ty(ir_vreg_ty(f, v)) { v = ir_emit(mut f, bb, IR_F2I, TY_I64.to_u32(), v, 0, 0) }
+                if mname == "to_u8" {
+                    let m = ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 255)
+                    v = ir_emit(mut f, bb, IR_AND, TY_U8.to_u32(), v, m, 0)
+                }
+            } else if mname == "to_bool" {
+                let z = ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+                v = ir_emit(mut f, bb, IR_CMP_NE, TY_BOOL.to_u32(), v, z, 0)
+            }
+        }
+    }
+    v
+}
+
+priv fn bp_parse_if_expr(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink, need_val: bool) -> u32 {
+    p.pos += 1 // consume 'if'
+    let cond = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+    let then_bb = ir_new_block(mut f)
+    let res_slot: u32 = 0
+    if need_val { res_slot = f.num_locals; f.num_locals += 1 }
+    let br_idx = f.blocks[bb.to_u64()].insts.len()
+    ir_emit(mut f, bb, IR_BR_COND, TY_VOID.to_u32(), cond, then_bb, 0)
+
+    let tbb = then_bb
+    let tval = bp_parse_block(mut p, mut f, mut tbb, mut sink, need_val)
+    let res_ty = if need_val && tval != std.u32.MAX { ir_vreg_ty(f, tval) } else { TY_I64.to_u32() }
+
+    if bp_tok(p, 0).kind == BTK_ELSE {
+        p.pos += 1
+        let else_bb = ir_new_block(mut f)
+        f.blocks[bb.to_u64()].insts[br_idx].imm = else_bb.to_u64()
+        let ebb = else_bb
+        let eval = if bp_tok(p, 0).kind == BTK_IF {
+            bp_parse_if_expr(mut p, mut f, mut ebb, mut sink, need_val)
+        } else {
+            bp_parse_block(mut p, mut f, mut ebb, mut sink, need_val)
+        }
+        let merge_bb = ir_new_block(mut f)
+        if !bp_block_ends_term(f, tbb) {
+            if need_val && tval != std.u32.MAX { ir_emit(mut f, tbb, IR_STORE_LOCAL, res_ty, res_slot, tval, 0) }
+            ir_emit(mut f, tbb, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        }
+        if !bp_block_ends_term(f, ebb) {
+            if need_val && eval != std.u32.MAX { ir_emit(mut f, ebb, IR_STORE_LOCAL, ir_vreg_ty(f, eval), res_slot, eval, 0) }
+            ir_emit(mut f, ebb, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        }
+        bb = merge_bb
+    } else {
+        // Direct 3-block CFG (entry -> then / merge) matching C/C++ ast_sema so TRE & early-exit fire identically!
+        let merge_bb = ir_new_block(mut f)
+        f.blocks[bb.to_u64()].insts[br_idx].imm = merge_bb.to_u64()
+        if !bp_block_ends_term(f, tbb) {
+            if need_val && tval != std.u32.MAX { ir_emit(mut f, tbb, IR_STORE_LOCAL, res_ty, res_slot, tval, 0) }
+            ir_emit(mut f, tbb, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        }
+        bb = merge_bb
+    }
+    if need_val { ir_emit(mut f, bb, IR_LOAD_LOCAL, res_ty, res_slot, 0, 0) }
+    else { std.u32.MAX }
+}
+
+priv fn bp_parse_match_expr(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink, need_val: bool) -> u32 {
+    p.pos += 1 // consume 'match'
+    let scrut = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+    if bp_tok(p, 0).kind == BTK_LBRACE { p.pos += 1 }
+    let merge_bb = ir_new_block(mut f)
+    let res_slot: u32 = 0
+    if need_val {
+        res_slot = f.num_locals; f.num_locals += 1
+        let z = ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+        ir_emit(mut f, bb, IR_STORE_LOCAL, TY_I64.to_u32(), res_slot, z, 0)
+    }
+    let res_ty = TY_I64.to_u32()
+    let disp_bb = bb
+    while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RBRACE {
+        let is_wild = bp_tok(p, 0).kind == BTK_IDENT && bp_str(p, bp_tok(p, 0)) == "_"
+        let pat_v: i64 = 0
+        if is_wild { p.pos += 1 } else { pat_v = bp_eval_const_int(mut p) }
+        if bp_tok(p, 0).kind == BTK_FATARROW { p.pos += 1 }
+        let arm_bb = ir_new_block(mut f)
+        let next_disp = ir_new_block(mut f)
+        if is_wild {
+            ir_emit(mut f, disp_bb, IR_BR, TY_VOID.to_u32(), arm_bb, 0, 0)
+        } else {
+            let pv = ir_emit(mut f, disp_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, pat_v.to_u64())
+            let cmp = ir_emit(mut f, disp_bb, IR_CMP_EQ, TY_BOOL.to_u32(), scrut, pv, 0)
+            ir_emit(mut f, disp_bb, IR_BR_COND, TY_VOID.to_u32(), cmp, arm_bb, next_disp.to_u64())
+        }
+        let abb = arm_bb
+        let aval = if bp_tok(p, 0).kind == BTK_LBRACE {
+            bp_parse_block(mut p, mut f, mut abb, mut sink, need_val)
+        } else {
+            bp_parse_expr(mut p, mut f, mut abb, mut sink)
+        }
+        if !bp_block_ends_term(f, abb) {
+            if need_val {
+                res_ty = ir_vreg_ty(f, aval)
+                ir_emit(mut f, abb, IR_STORE_LOCAL, res_ty, res_slot, aval, 0)
+            }
+            ir_emit(mut f, abb, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0)
+        }
+        if bp_tok(p, 0).kind == BTK_COMMA { p.pos += 1 }
+        disp_bb = next_disp
+    }
+    if bp_tok(p, 0).kind == BTK_RBRACE { p.pos += 1 }
+    if !bp_block_ends_term(f, disp_bb) { ir_emit(mut f, disp_bb, IR_BR, TY_VOID.to_u32(), merge_bb, 0, 0) }
+    bb = merge_bb
+    if need_val { ir_emit(mut f, bb, IR_LOAD_LOCAL, res_ty, res_slot, 0, 0) }
+    else { std.u32.MAX }
+}
+
+priv fn bp_parse_primary(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink) -> u32 {
+    let t = bp_tok(p, 0)
+    if t.kind == BTK_INT { p.pos += 1; return ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, t.ival) }
+    if t.kind == BTK_FLOAT { p.pos += 1; return ir_emit(mut f, bb, IR_CONST_F64, TY_F64.to_u32(), 0, 0, t.fbits) }
+    if t.kind == BTK_TRUE { p.pos += 1; return ir_emit(mut f, bb, IR_CONST_INT, TY_BOOL.to_u32(), 0, 0, 1) }
+    if t.kind == BTK_FALSE { p.pos += 1; return ir_emit(mut f, bb, IR_CONST_INT, TY_BOOL.to_u32(), 0, 0, 0) }
+    if t.kind == BTK_IF { return bp_parse_if_expr(mut p, mut f, mut bb, mut sink, true) }
+    if t.kind == BTK_MATCH { return bp_parse_match_expr(mut p, mut f, mut bb, mut sink, true) }
+    if t.kind == BTK_LPAREN {
+        p.pos += 1
+        let v = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+        if bp_tok(p, 0).kind == BTK_RPAREN { p.pos += 1 }
+        return v
+    }
+    if t.kind == BTK_IDENT {
+        let name = bp_str(p, t)
+        p.pos += 1
+        // Function call
+        if bp_tok(p, 0).kind == BTK_LPAREN {
+            p.pos += 1
+            let args: Vec<u32> = Vec.new()
+            while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RPAREN {
+                args.push(bp_parse_expr(mut p, mut f, mut bb, mut sink))
+                if bp_tok(p, 0).kind == BTK_COMMA { p.pos += 1 } else { break }
+            }
+            if bp_tok(p, 0).kind == BTK_RPAREN { p.pos += 1 }
+            let rty = bp_find_fn_ret(p, name)
+            return ir_emit_call(mut f, bb, name, rty, args)
+        }
+        // Local variable (possibly struct field read s.field)
+        let li = bp_find_local(p, name)
+        if li >= 0 {
+            let lv = p.locals[li.to_u64()]
+            if lv.struct_id >= 0 && bp_tok(p, 0).kind == BTK_DOT && bp_tok(p, 1).kind == BTK_IDENT && bp_tok(p, 2).kind != BTK_LPAREN {
+                p.pos += 1
+                let fnm = bp_str(p, bp_tok(p, 0))
+                p.pos += 1
+                let fi = bp_find_field(p, lv.struct_id, fnm)
+                if fi >= 0 {
+                    let fld = p.structs[lv.struct_id.to_u64()].fields[fi.to_u64()]
+                    return ir_emit(mut f, bb, IR_LOAD_LOCAL, fld.ty, lv.slot + fld.slot_off, 0, 0)
+                }
+            }
+            return ir_emit(mut f, bb, IR_LOAD_LOCAL, lv.ty, lv.slot, 0, 0)
+        }
+        // Qualified Enum::Variant or Enum.Variant lookup
+        if (bp_tok(p, 0).kind == BTK_COLON_COLON || bp_tok(p, 0).kind == BTK_DOT) && bp_tok(p, 1).kind == BTK_IDENT {
+            let vnm = bp_str(p, bp_tok(p, 1))
+            let qb = std.bytes.Bytes.new()
+            qb.push_str(name)
+            qb.push_str("::")
+            qb.push_str(vnm)
+            let qname = qb.to_str() ?? ""
+            for c in p.consts {
+                if c.name == qname {
+                    p.pos += 2
+                    if bp_is_float_ty(c.ty) { return ir_emit(mut f, bb, IR_CONST_F64, TY_F64.to_u32(), 0, 0, c.fbits) }
+                    return ir_emit(mut f, bb, IR_CONST_INT, c.ty, 0, 0, c.ival)
+                }
+            }
+        }
+        // Compile-time const
+        for c in p.consts {
+            if c.name == name {
+                if bp_is_float_ty(c.ty) { return ir_emit(mut f, bb, IR_CONST_F64, TY_F64.to_u32(), 0, 0, c.fbits) }
+                return ir_emit(mut f, bb, IR_CONST_INT, c.ty, 0, 0, c.ival)
+            }
+        }
+        diag_error(mut sink, Loc { file_id: 0, line: t.line, col: 1, offset: 0, len: 0 }, "unknown Blood identifier")
+        return ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+    }
+    p.pos += 1
+    ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+}
+
+priv fn bp_is_assign_op(k: u16) -> bool {
+    k == BTK_EQ || (k >= BTK_PLUSEQ && k <= BTK_SHREQ)
+}
+
+priv fn bp_apply_compound(mut f: IRFunc, bb: u32, op_k: u16, cur: u32, rhs: u32) -> u32 {
+    if op_k == BTK_EQ { return rhs }
+    let is_f = bp_is_float_ty(ir_vreg_ty(f, cur)) || bp_is_float_ty(ir_vreg_ty(f, rhs))
+    if is_f {
+        let fl = if bp_is_float_ty(ir_vreg_ty(f, cur)) { cur } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), cur, 0, 0) }
+        let fr = if bp_is_float_ty(ir_vreg_ty(f, rhs)) { rhs } else { ir_emit(mut f, bb, IR_I2F, TY_F64.to_u32(), rhs, 0, 0) }
+        let fop: u8 = match op_k { BTK_PLUSEQ => IR_FADD, BTK_MINUSEQ => IR_FSUB, BTK_STAREQ => IR_FMUL, _ => IR_FDIV }
+        return ir_emit(mut f, bb, fop, TY_F64.to_u32(), fl, fr, 0)
+    }
+    let iop: u8 = match op_k {
+        BTK_PLUSEQ => IR_ADD, BTK_MINUSEQ => IR_SUB, BTK_STAREQ => IR_MUL,
+        BTK_SLASHEQ => IR_SDIV, BTK_PERCENTEQ => IR_SREM, BTK_AMPEQ => IR_AND,
+        BTK_PIPEEQ => IR_OR, BTK_CARETEQ => IR_XOR, BTK_SHLEQ => IR_SHL, _ => IR_SHR
+    }
+    ir_emit(mut f, bb, iop, TY_I64.to_u32(), cur, rhs, 0)
+}
+
+priv fn bp_parse_block(mut p: BParser, mut f: IRFunc, mut bb: u32, mut sink: DiagSink, want_tail: bool) -> u32 {
+    if bp_tok(p, 0).kind == BTK_LBRACE { p.pos += 1 }
+    p.scope += 1
+    let saved_locals = p.locals.len()
+    let last_val: u32 = std.u32.MAX
+    let has_tail = false
+
+    while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RBRACE {
+        let k = bp_tok(p, 0).kind
+        if k == BTK_SEMI { p.pos += 1; continue }
+        has_tail = false
+
+        if k == BTK_LET {
+            p.pos += 1
+            if bp_tok(p, 0).kind == BTK_MUT { p.pos += 1 }
+            let vname = bp_str(p, bp_tok(p, 0))
+            p.pos += 1
+            let ann_ty: u32 = std.u32.MAX
+            if bp_tok(p, 0).kind == BTK_COLON { p.pos += 1; ann_ty = bp_parse_type(mut p) }
+            if bp_tok(p, 0).kind == BTK_EQ { p.pos += 1 }
+            // Check for struct literal: `StructName { field: val, ... }`
+            let sid: i32 = -1
+            if bp_tok(p, 0).kind == BTK_IDENT && bp_tok(p, 1).kind == BTK_LBRACE {
+                let cand = bp_find_struct(p, bp_str(p, bp_tok(p, 0)))
+                if cand >= 0 { sid = cand }
+            }
+            if sid >= 0 {
+                p.pos += 2 // consume StructName '{'
+                let base_slot = f.num_locals
+                let nf = p.structs[sid.to_u64()].fields.len()
+                f.num_locals += nf.to_u32()
+                p.locals.push(BLocal { name: vname, ty: (1000 + sid.to_u64()).to_u32(), struct_id: sid, slot: base_slot, scope: p.scope })
+                while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RBRACE {
+                    let fnm = bp_str(p, bp_tok(p, 0)); p.pos += 1
+                    if bp_tok(p, 0).kind == BTK_COLON { p.pos += 1 }
+                    let fval = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+                    let fi = bp_find_field(p, sid, fnm)
+                    if fi >= 0 {
+                        let fld = p.structs[sid.to_u64()].fields[fi.to_u64()]
+                        ir_emit(mut f, bb, IR_STORE_LOCAL, fld.ty, base_slot + fld.slot_off, fval, 0)
+                    }
+                    if bp_tok(p, 0).kind == BTK_COMMA { p.pos += 1 }
+                }
+                if bp_tok(p, 0).kind == BTK_RBRACE { p.pos += 1 }
+            } else {
+                let init_v = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+                let vty = if ann_ty != std.u32.MAX { ann_ty } else { ir_vreg_ty(f, init_v) }
+                let slot = f.num_locals; f.num_locals += 1
+                p.locals.push(BLocal { name: vname, ty: vty, struct_id: -1, slot: slot, scope: p.scope })
+                ir_emit(mut f, bb, IR_STORE_LOCAL, vty, slot, init_v, 0)
+            }
+            if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        if k == BTK_RETURN {
+            p.pos += 1
+            if bp_tok(p, 0).kind == BTK_SEMI || bp_tok(p, 0).kind == BTK_RBRACE || bp_tok(p, 0).line_start {
+                ir_emit(mut f, bb, IR_RET, TY_VOID.to_u32(), std.u32.MAX, 0, 0)
+            } else {
+                let rv = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+                ir_emit(mut f, bb, IR_RET, f.ret_ty, rv, 0, 0)
+            }
+            if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        if k == BTK_BREAK {
+            p.pos += 1
+            if p.loops.len() > 0 { ir_emit(mut f, bb, IR_BR, TY_VOID.to_u32(), p.loops[p.loops.len() - 1].break_bb, 0, 0) }
+            if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        if k == BTK_CONTINUE {
+            p.pos += 1
+            if p.loops.len() > 0 { ir_emit(mut f, bb, IR_BR, TY_VOID.to_u32(), p.loops[p.loops.len() - 1].cont_bb, 0, 0) }
+            if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        if k == BTK_WHILE {
+            p.pos += 1
+            let cond_bb = ir_new_block(mut f)
+            let body_bb = ir_new_block(mut f)
+            let exit_bb = ir_new_block(mut f)
+            ir_emit(mut f, bb, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+            let cbb = cond_bb
+            let cond = bp_parse_expr(mut p, mut f, mut cbb, mut sink)
+            ir_emit(mut f, cbb, IR_BR_COND, TY_VOID.to_u32(), cond, body_bb, exit_bb.to_u64())
+            p.loops.push(BLoop { break_bb: exit_bb, cont_bb: cond_bb })
+            let bbb = body_bb
+            bp_parse_block(mut p, mut f, mut bbb, mut sink, false)
+            let _ = p.loops.pop() ?? BLoop { break_bb: 0, cont_bb: 0 }
+            if !bp_block_ends_term(f, bbb) { ir_emit(mut f, bbb, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0) }
+            bb = exit_bb
+            continue
+        }
+        if k == BTK_LOOP {
+            p.pos += 1
+            let body_bb = ir_new_block(mut f)
+            let exit_bb = ir_new_block(mut f)
+            ir_emit(mut f, bb, IR_BR, TY_VOID.to_u32(), body_bb, 0, 0)
+            p.loops.push(BLoop { break_bb: exit_bb, cont_bb: body_bb })
+            let bbb = body_bb
+            bp_parse_block(mut p, mut f, mut bbb, mut sink, false)
+            let _ = p.loops.pop() ?? BLoop { break_bb: 0, cont_bb: 0 }
+            if !bp_block_ends_term(f, bbb) { ir_emit(mut f, bbb, IR_BR, TY_VOID.to_u32(), body_bb, 0, 0) }
+            bb = exit_bb
+            continue
+        }
+        if k == BTK_FOR {
+            p.pos += 1
+            let ivar = bp_str(p, bp_tok(p, 0)); p.pos += 1
+            if bp_tok(p, 0).kind == BTK_IN { p.pos += 1 }
+            let start_v = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+            let inclusive = bp_tok(p, 0).kind == BTK_DOTDOTEQ
+            if bp_tok(p, 0).kind == BTK_DOTDOT || bp_tok(p, 0).kind == BTK_DOTDOTEQ { p.pos += 1 }
+            let end_v = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+            let slot = f.num_locals; f.num_locals += 1
+            let end_slot = f.num_locals; f.num_locals += 1
+            ir_emit(mut f, bb, IR_STORE_LOCAL, TY_I64.to_u32(), slot, start_v, 0)
+            ir_emit(mut f, bb, IR_STORE_LOCAL, TY_I64.to_u32(), end_slot, end_v, 0)
+            let cond_bb = ir_new_block(mut f)
+            let body_bb = ir_new_block(mut f)
+            let step_bb = ir_new_block(mut f)
+            let exit_bb = ir_new_block(mut f)
+            ir_emit(mut f, bb, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+            let cur_i = ir_emit(mut f, cond_bb, IR_LOAD_LOCAL, TY_I64.to_u32(), slot, 0, 0)
+            let lim_i = ir_emit(mut f, cond_bb, IR_LOAD_LOCAL, TY_I64.to_u32(), end_slot, 0, 0)
+            let cmp = ir_emit(mut f, cond_bb, if inclusive { IR_CMP_LE } else { IR_CMP_LT }, TY_BOOL.to_u32(), cur_i, lim_i, 0)
+            ir_emit(mut f, cond_bb, IR_BR_COND, TY_VOID.to_u32(), cmp, body_bb, exit_bb.to_u64())
+            p.locals.push(BLocal { name: ivar, ty: TY_I64.to_u32(), struct_id: -1, slot: slot, scope: p.scope + 1 })
+            p.loops.push(BLoop { break_bb: exit_bb, cont_bb: step_bb })
+            let bbb = body_bb
+            bp_parse_block(mut p, mut f, mut bbb, mut sink, false)
+            let _ = p.loops.pop() ?? BLoop { break_bb: 0, cont_bb: 0 }
+            let _ = p.locals.pop() ?? BLocal { name: "", ty: 0, struct_id: -1, slot: 0, scope: 0 }
+            if !bp_block_ends_term(f, bbb) { ir_emit(mut f, bbb, IR_BR, TY_VOID.to_u32(), step_bb, 0, 0) }
+            let si = ir_emit(mut f, step_bb, IR_LOAD_LOCAL, TY_I64.to_u32(), slot, 0, 0)
+            let one = ir_emit(mut f, step_bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 1)
+            let nxt = ir_emit(mut f, step_bb, IR_ADD, TY_I64.to_u32(), si, one, 0)
+            ir_emit(mut f, step_bb, IR_STORE_LOCAL, TY_I64.to_u32(), slot, nxt, 0)
+            ir_emit(mut f, step_bb, IR_BR, TY_VOID.to_u32(), cond_bb, 0, 0)
+            bb = exit_bb
+            continue
+        }
+        // Struct field assignment: `s.field <assign_op> expr`
+        if k == BTK_IDENT && bp_tok(p, 1).kind == BTK_DOT && bp_tok(p, 2).kind == BTK_IDENT && bp_is_assign_op(bp_tok(p, 3).kind) {
+            let vname = bp_str(p, bp_tok(p, 0))
+            let fnm = bp_str(p, bp_tok(p, 2))
+            let op_k = bp_tok(p, 3).kind
+            p.pos += 4
+            let rhs = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+            let li = bp_find_local(p, vname)
+            if li >= 0 {
+                let lv = p.locals[li.to_u64()]
+                let fi = bp_find_field(p, lv.struct_id, fnm)
+                if fi >= 0 {
+                    let fld = p.structs[lv.struct_id.to_u64()].fields[fi.to_u64()]
+                    let fslot = lv.slot + fld.slot_off
+                    let cur = if op_k != BTK_EQ { ir_emit(mut f, bb, IR_LOAD_LOCAL, fld.ty, fslot, 0, 0) } else { rhs }
+                    let nv = bp_apply_compound(mut f, bb, op_k, cur, rhs)
+                    ir_emit(mut f, bb, IR_STORE_LOCAL, fld.ty, fslot, nv, 0)
+                }
+            }
+            if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        // Scalar local assignment: `x <assign_op> expr`
+        if k == BTK_IDENT && bp_is_assign_op(bp_tok(p, 1).kind) {
+            let vname = bp_str(p, bp_tok(p, 0))
+            let op_k = bp_tok(p, 1).kind
+            p.pos += 2
+            let rhs = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+            let li = bp_find_local(p, vname)
+            if li >= 0 {
+                let lv = p.locals[li.to_u64()]
+                let cur = if op_k != BTK_EQ { ir_emit(mut f, bb, IR_LOAD_LOCAL, lv.ty, lv.slot, 0, 0) } else { rhs }
+                let nv = bp_apply_compound(mut f, bb, op_k, cur, rhs)
+                ir_emit(mut f, bb, IR_STORE_LOCAL, lv.ty, lv.slot, nv, 0)
+            }
+            if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        if k == BTK_IF {
+            // Check if this `if` is followed by `else` (only then can it be a tail value expression)
+            let scan_i = p.pos + 1
+            let bdepth: u32 = 0
+            let seen_brace = false
+            while scan_i < p.toks.len() && p.toks[scan_i].kind != BTK_EOF {
+                if p.toks[scan_i].kind == BTK_LBRACE { bdepth += 1; seen_brace = true }
+                else if p.toks[scan_i].kind == BTK_RBRACE { bdepth -= 1; if seen_brace && bdepth == 0 { scan_i += 1; break } }
+                scan_i += 1
+            }
+            let has_else = scan_i < p.toks.len() && p.toks[scan_i].kind == BTK_ELSE
+            last_val = bp_parse_if_expr(mut p, mut f, mut bb, mut sink, want_tail && has_else)
+            has_tail = has_else && bp_tok(p, 0).kind == BTK_RBRACE
+            continue
+        }
+        if k == BTK_MATCH {
+            last_val = bp_parse_match_expr(mut p, mut f, mut bb, mut sink, want_tail)
+            has_tail = bp_tok(p, 0).kind == BTK_RBRACE
+            continue
+        }
+        // Expression statement or implicit tail return expression
+        last_val = bp_parse_expr(mut p, mut f, mut bb, mut sink)
+        if bp_tok(p, 0).kind == BTK_SEMI {
+            p.pos += 1
+            has_tail = false
+        } else {
+            has_tail = true
+        }
+    }
+    if bp_tok(p, 0).kind == BTK_RBRACE { p.pos += 1 }
+    while p.locals.len() > saved_locals { let _ = p.locals.pop() ?? BLocal { name: "", ty: 0, struct_id: -1, slot: 0, scope: 0 } }
+    p.scope -= 1
+    let _ = has_tail
+    if want_tail && last_val == std.u32.MAX && !bp_block_ends_term(f, bb) {
+        return ir_emit(mut f, bb, IR_CONST_INT, TY_I64.to_u32(), 0, 0, 0)
+    }
+    last_val
+}
+
+pub fn compile_blood_sources(sources: Vec<std.bytes.Bytes>, mut sink: DiagSink) -> IRModule {
+    // Concatenate all provided Blood sources with newline separators
+    let merged = std.bytes.Bytes.new()
+    for s in sources {
+        merged.push_bytes(s.view_of())
+        merged.push_byte(10)
+    }
+    let toks = b_lex(merged.view_of())
+    let p = BParser {
+        src: merged, toks: toks, pos: 0,
+        consts: Vec.new(), structs: Vec.new(), fns: Vec.new(),
+        locals: Vec.new(), scope: 0, loops: Vec.new(), depth: 0
+    }
+    let m = ir_module_new()
+
+    // Pass 1: Pre-scan structs, consts, and function signatures (allows forward calls in any order!)
+    let scan: u64 = 0
+    let ntoks = p.toks.len()
+    while scan < ntoks && p.toks[scan].kind != BTK_EOF {
+        let tk = p.toks[scan].kind
+        if tk == BTK_ENUM && scan + 2 < ntoks && p.toks[scan + 1].kind == BTK_IDENT && p.toks[scan + 2].kind == BTK_LBRACE {
+            let ename = bp_str(p, p.toks[scan + 1])
+            p.pos = scan + 3
+            let cur_ev: i64 = 0
+            while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RBRACE {
+                if bp_tok(p, 0).kind == BTK_IDENT {
+                    let vnm = bp_str(p, bp_tok(p, 0)); p.pos += 1
+                    if bp_tok(p, 0).kind == BTK_EQ { p.pos += 1; cur_ev = bp_eval_const_int(mut p) }
+                    let qb = std.bytes.Bytes.new()
+                    qb.push_str(ename); qb.push_str("::"); qb.push_str(vnm)
+                    let qn = qb.to_str() ?? vnm
+                    p.consts.push(BConst { name: qn, ty: TY_I64.to_u32(), ival: cur_ev.to_u64(), fbits: 0 })
+                    p.consts.push(BConst { name: vnm, ty: TY_I64.to_u32(), ival: cur_ev.to_u64(), fbits: 0 })
+                    cur_ev += 1
+                } else { p.pos += 1 }
+                if bp_tok(p, 0).kind == BTK_COMMA { p.pos += 1 }
+            }
+            scan = p.pos + 1
+            continue
+        }
+        if tk == BTK_STRUCT && scan + 2 < ntoks && p.toks[scan + 1].kind == BTK_IDENT && p.toks[scan + 2].kind == BTK_LBRACE {
+            let sname = bp_str(p, p.toks[scan + 1])
+            p.pos = scan + 3
+            let fields: Vec<BField> = Vec.new()
+            let foff: u32 = 0
+            while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RBRACE {
+                let fnm = bp_str(p, bp_tok(p, 0)); p.pos += 1
+                if bp_tok(p, 0).kind == BTK_COLON { p.pos += 1 }
+                let fty = bp_parse_type(mut p)
+                fields.push(BField { name: fnm, ty: fty, slot_off: foff })
+                foff += 1
+                if bp_tok(p, 0).kind == BTK_COMMA { p.pos += 1 }
+            }
+            p.structs.push(BStruct { name: sname, fields: fields })
+            scan = p.pos + 1
+            continue
+        }
+        if tk == BTK_CONST && scan + 1 < ntoks && p.toks[scan + 1].kind == BTK_IDENT {
+            let cname = bp_str(p, p.toks[scan + 1])
+            p.pos = scan + 2
+            let cty = TY_I64.to_u32()
+            if bp_tok(p, 0).kind == BTK_COLON { p.pos += 1; cty = bp_parse_type(mut p) }
+            if bp_tok(p, 0).kind == BTK_EQ { p.pos += 1 }
+            let iv: u64 = 0
+            let fb: u64 = 0
+            if bp_tok(p, 0).kind == BTK_FLOAT { fb = bp_tok(p, 0).fbits; cty = TY_F64.to_u32(); p.pos += 1 }
+            else { iv = bp_eval_const_int(mut p).to_u64() }
+            p.consts.push(BConst { name: cname, ty: cty, ival: iv, fbits: fb })
+            scan = p.pos
+            continue
+        }
+        if tk == BTK_FN && scan + 1 < ntoks && p.toks[scan + 1].kind == BTK_IDENT {
+            let fname = bp_str(p, p.toks[scan + 1])
+            p.pos = scan + 2
+            bp_skip_balanced(mut p, BTK_LPAREN, BTK_RPAREN)
+            let rty = TY_VOID.to_u32()
+            if bp_tok(p, 0).kind == BTK_ARROW { p.pos += 1; rty = bp_parse_type(mut p) }
+            p.fns.push(BFnSig { name: fname, ret_ty: rty })
+            scan = p.pos
+            continue
+        }
+        scan += 1
+    }
+
+    // Pass 2: Parse & lower all Blood functions into PrismIR v3
+    p.pos = 0
+    while bp_tok(p, 0).kind != BTK_EOF {
+        let k = bp_tok(p, 0).kind
+        if k == BTK_PUB || k == BTK_PRIV || k == BTK_SEMI { p.pos += 1; continue }
+        if k == BTK_AT {
+            p.pos += 1
+            if bp_tok(p, 0).kind == BTK_IDENT { p.pos += 1 }
+            if bp_tok(p, 0).kind == BTK_LPAREN { bp_skip_balanced(mut p, BTK_LPAREN, BTK_RPAREN) }
+            continue
+        }
+        if k == BTK_NAMESPACE {
+            p.pos += 1
+            while bp_tok(p, 0).kind == BTK_IDENT || bp_tok(p, 0).kind == BTK_DOT { p.pos += 1 }
+            continue
+        }
+        if k == BTK_USE {
+            p.pos += 1
+            while bp_tok(p, 0).kind != BTK_EOF && !bp_tok(p, 0).line_start && bp_tok(p, 0).kind != BTK_SEMI { p.pos += 1 }
+            if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        if k == BTK_ENUM {
+            p.pos += 2
+            bp_skip_balanced(mut p, BTK_LBRACE, BTK_RBRACE)
+            continue
+        }
+        if k == BTK_EXTERN {
+            p.pos += 1
+            if bp_tok(p, 0).kind == BTK_STR { p.pos += 1 }
+            if bp_tok(p, 0).kind == BTK_LBRACE {
+                p.pos += 1
+                while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RBRACE {
+                    if bp_tok(p, 0).kind == BTK_PUB || bp_tok(p, 0).kind == BTK_PRIV || bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1; continue }
+                    if bp_tok(p, 0).kind == BTK_FN {
+                        p.pos += 1
+                        let ename = bp_str(p, bp_tok(p, 0)); p.pos += 1
+                        let ptys: Vec<u32> = Vec.new()
+                        if bp_tok(p, 0).kind == BTK_LPAREN {
+                            p.pos += 1
+                            while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RPAREN {
+                                if bp_tok(p, 0).kind == BTK_MUT { p.pos += 1 }
+                                if bp_tok(p, 0).kind == BTK_IDENT && bp_tok(p, 1).kind == BTK_COLON { p.pos += 2 }
+                                ptys.push(bp_parse_type(mut p))
+                                if bp_tok(p, 0).kind == BTK_COMMA { p.pos += 1 } else { break }
+                            }
+                            if bp_tok(p, 0).kind == BTK_RPAREN { p.pos += 1 }
+                        }
+                        let rty = TY_VOID.to_u32()
+                        if bp_tok(p, 0).kind == BTK_ARROW { p.pos += 1; rty = bp_parse_type(mut p) }
+                        if bp_tok(p, 0).kind == BTK_SEMI { p.pos += 1 }
+                        m.externs.push(IRExtern { name: ename.clone(), ret_ty: rty, param_tys: ptys })
+                        p.fns.push(BFnSig { name: ename, ret_ty: rty })
+                    } else { p.pos += 1 }
+                }
+                if bp_tok(p, 0).kind == BTK_RBRACE { p.pos += 1 }
+            }
+            continue
+        }
+        if k == BTK_STRUCT {
+            p.pos += 2
+            bp_skip_balanced(mut p, BTK_LBRACE, BTK_RBRACE)
+            continue
+        }
+        if k == BTK_CONST {
+            p.pos += 1
+            while bp_tok(p, 0).kind != BTK_EOF && !bp_tok(p, 0).line_start && bp_tok(p, 0).kind != BTK_SEMI { p.pos += 1 }
+            continue
+        }
+        if k == BTK_FN {
+            p.pos += 1
+            let fname = bp_str(p, bp_tok(p, 0))
+            p.pos += 1
+            let pnames: Vec<str> = Vec.new()
+            let ptys: Vec<u32> = Vec.new()
+            if bp_tok(p, 0).kind == BTK_LPAREN {
+                p.pos += 1
+                while bp_tok(p, 0).kind != BTK_EOF && bp_tok(p, 0).kind != BTK_RPAREN {
+                    if bp_tok(p, 0).kind == BTK_MUT { p.pos += 1 }
+                    let pn = bp_str(p, bp_tok(p, 0)); p.pos += 1
+                    let pt = TY_I64.to_u32()
+                    if bp_tok(p, 0).kind == BTK_COLON { p.pos += 1; pt = bp_parse_type(mut p) }
+                    pnames.push(pn); ptys.push(pt)
+                    if bp_tok(p, 0).kind == BTK_COMMA { p.pos += 1 } else { break }
+                }
+                if bp_tok(p, 0).kind == BTK_RPAREN { p.pos += 1 }
+            }
+            let rty = TY_VOID.to_u32()
+            if bp_tok(p, 0).kind == BTK_ARROW { p.pos += 1; rty = bp_parse_type(mut p) }
+            // Skip optional Blood `needs { ... }` / `fails { ... }` effect clauses
+            while bp_tok(p, 0).kind == BTK_NEEDS || bp_tok(p, 0).kind == BTK_FAILS {
+                p.pos += 1
+                bp_skip_balanced(mut p, BTK_LBRACE, BTK_RBRACE)
+            }
+            let f = ir_func_new(fname, rty, ptys)
+            let entry_bb = ir_new_block(mut f)
+            p.locals = Vec.new()
+            p.scope = 0
+            p.loops = Vec.new()
+            for pi in 0..pnames.len() {
+                let pv = ir_emit(mut f, entry_bb, IR_PARAM, ptys[pi], pi.to_u32(), 0, 0)
+                let slot = f.num_locals; f.num_locals += 1
+                p.locals.push(BLocal { name: pnames[pi].clone(), ty: ptys[pi], struct_id: -1, slot: slot, scope: 0 })
+                ir_emit(mut f, entry_bb, IR_STORE_LOCAL, ptys[pi], slot, pv, 0)
+            }
+            let cur_bb = entry_bb
+            let tail_v = bp_parse_block(mut p, mut f, mut cur_bb, mut sink, rty != TY_VOID.to_u32())
+            if !bp_block_ends_term(f, cur_bb) {
+                if rty == TY_VOID.to_u32() {
+                    ir_emit(mut f, cur_bb, IR_RET, TY_VOID.to_u32(), std.u32.MAX, 0, 0)
+                } else {
+                    ir_emit(mut f, cur_bb, IR_RET, rty, tail_v, 0, 0)
+                }
+            }
+            m.funcs.push(f)
+            continue
+        }
+        p.pos += 1
+    }
+    m
+}

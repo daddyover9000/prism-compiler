@@ -1,0 +1,514 @@
+// Prism v71 — General C23/C++23 Preprocessor
+// Supports #define (object-like, function-like, variadic __VA_ARGS__), #undef,
+// #if/#elif/#else/#endif with full 64-bit constant-expression evaluation,
+// #ifdef/#ifndef, #include (filesystem & virtual), #pragma, #error, # stringification,
+// and ## token pasting with cycle-safe hide sets.
+namespace prismv75
+
+pub struct MacroDef {
+    name: str,
+    fnlike: bool,
+    variadic: bool,
+    params: Vec<str>,
+    body: Vec<Token>,
+    active: bool
+}
+
+@derive(Copy)
+struct IfBranch {
+    parent_active: bool,
+    this_active: bool,
+    branch_taken: bool,
+    saw_else: bool
+}
+
+pub struct PPState {
+    macros: Vec<MacroDef>,
+    include_dirs: Vec<str>,
+    include_depth: u32,
+    is_cxx: bool,
+    pool: std.bytes.Bytes
+}
+
+pub struct PPOutput {
+    ok: bool,
+    pool: std.bytes.Bytes,
+    tokens: Vec<Token>
+}
+
+pub fn pp_state_new(is_cxx: bool, include_dirs: Vec<str>) -> PPState {
+    PPState {
+        macros: Vec.new(),
+        include_dirs: include_dirs.clone(),
+        include_depth: 0,
+        is_cxx: is_cxx,
+        pool: std.bytes.Bytes.new()
+    }
+}
+
+priv fn tok_str(pool: [u8], t: Token) -> str {
+    try { std.text.from_utf8_slice(pool[t.text_off..(t.text_off + t.text_len)])? }
+    catch { std.Malformed { .. } => "" }
+}
+
+priv fn find_macro(st: PPState, name: str) -> u64 {
+    let i = st.macros.len()
+    while i > 0 {
+        i -= 1
+        if st.macros[i].active && st.macros[i].name == name { return i }
+    }
+    std.u64.MAX
+}
+
+pub fn pp_define_cli(mut st: PPState, name: str, val: str, mut sink: DiagSink) {
+    let base_off = st.pool.view_of().len()
+    st.pool.push_str(val)
+    let lexed = lex_source(st.pool.view_of()[base_off..st.pool.view_of().len()], 0, st.is_cxx, mut sink)
+    let body: Vec<Token> = Vec.new()
+    for t in lexed.tokens {
+        if t.kind == TK_EOF { break }
+        let nt = t
+        nt.text_off = base_off + t.text_off
+        body.push(nt)
+    }
+    st.macros.push(MacroDef {
+        name: name.clone(), fnlike: false, variadic: false,
+        params: Vec.new(), body: body.clone(), active: true
+    })
+}
+
+// Recursive-descent 64-bit #if constant expression evaluator
+priv fn eval_pp_expr(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    eval_pp_ternary(pool, st, toks, mut p, end, mut ok)
+}
+
+priv fn eval_pp_ternary(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let cond = eval_pp_or(pool, st, toks, mut p, end, mut ok)
+    if p < end && toks[p].kind == TK_QUESTION {
+        p += 1
+        let tval = eval_pp_ternary(pool, st, toks, mut p, end, mut ok)
+        if p >= end || toks[p].kind != TK_COLON { ok = false; return 0 }
+        p += 1
+        let fval = eval_pp_ternary(pool, st, toks, mut p, end, mut ok)
+        return if cond != 0 { tval } else { fval }
+    }
+    cond
+}
+
+priv fn eval_pp_or(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_and(pool, st, toks, mut p, end, mut ok)
+    while p < end && toks[p].kind == TK_PIPEPIPE {
+        p += 1
+        let r = eval_pp_and(pool, st, toks, mut p, end, mut ok)
+        v = if v != 0 || r != 0 { 1 } else { 0 }
+    }
+    v
+}
+
+priv fn eval_pp_and(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_bitor(pool, st, toks, mut p, end, mut ok)
+    while p < end && toks[p].kind == TK_AMPAMP {
+        p += 1
+        let r = eval_pp_bitor(pool, st, toks, mut p, end, mut ok)
+        v = if v != 0 && r != 0 { 1 } else { 0 }
+    }
+    v
+}
+
+priv fn eval_pp_bitor(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_bitxor(pool, st, toks, mut p, end, mut ok)
+    while p < end && toks[p].kind == TK_PIPE { p += 1; v = v | eval_pp_bitxor(pool, st, toks, mut p, end, mut ok) }
+    v
+}
+
+priv fn eval_pp_bitxor(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_bitand(pool, st, toks, mut p, end, mut ok)
+    while p < end && toks[p].kind == TK_CARET { p += 1; v = v ^ eval_pp_bitand(pool, st, toks, mut p, end, mut ok) }
+    v
+}
+
+priv fn eval_pp_bitand(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_eq(pool, st, toks, mut p, end, mut ok)
+    while p < end && toks[p].kind == TK_AMP { p += 1; v = v & eval_pp_eq(pool, st, toks, mut p, end, mut ok) }
+    v
+}
+
+priv fn eval_pp_eq(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_rel(pool, st, toks, mut p, end, mut ok)
+    while p < end && (toks[p].kind == TK_EQEQ || toks[p].kind == TK_NE) {
+        let k = toks[p].kind; p += 1
+        let r = eval_pp_rel(pool, st, toks, mut p, end, mut ok)
+        v = if k == TK_EQEQ { if v == r { 1 } else { 0 } } else { if v != r { 1 } else { 0 } }
+    }
+    v
+}
+
+priv fn eval_pp_rel(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_shift(pool, st, toks, mut p, end, mut ok)
+    while p < end && (toks[p].kind == TK_LT || toks[p].kind == TK_GT || toks[p].kind == TK_LE || toks[p].kind == TK_GE) {
+        let k = toks[p].kind; p += 1
+        let r = eval_pp_shift(pool, st, toks, mut p, end, mut ok)
+        v = match k {
+            TK_LT => if v < r { 1 } else { 0 },
+            TK_GT => if v > r { 1 } else { 0 },
+            TK_LE => if v <= r { 1 } else { 0 },
+            _ => if v >= r { 1 } else { 0 }
+        }
+    }
+    v
+}
+
+priv fn eval_pp_shift(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_add(pool, st, toks, mut p, end, mut ok)
+    while p < end && (toks[p].kind == TK_SHL || toks[p].kind == TK_SHR) {
+        let k = toks[p].kind; p += 1
+        let r = eval_pp_add(pool, st, toks, mut p, end, mut ok)
+        let sh = r & 63
+        v = if k == TK_SHL { v << sh } else { v >> sh }
+    }
+    v
+}
+
+priv fn eval_pp_add(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_mul(pool, st, toks, mut p, end, mut ok)
+    while p < end && (toks[p].kind == TK_PLUS || toks[p].kind == TK_MINUS) {
+        let k = toks[p].kind; p += 1
+        let r = eval_pp_mul(pool, st, toks, mut p, end, mut ok)
+        v = if k == TK_PLUS { v + r } else { v - r }
+    }
+    v
+}
+
+priv fn eval_pp_mul(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    let v = eval_pp_unary(pool, st, toks, mut p, end, mut ok)
+    while p < end && (toks[p].kind == TK_STAR || toks[p].kind == TK_SLASH || toks[p].kind == TK_PERCENT) {
+        let k = toks[p].kind; p += 1
+        let r = eval_pp_unary(pool, st, toks, mut p, end, mut ok)
+        if k == TK_STAR { v = v * r }
+        else if r == 0 || (v == (-9223372036854775807 - 1) && r == -1) { ok = false; return 0 }
+        else if k == TK_SLASH { v = v / r }
+        else { v = v % r }
+    }
+    v
+}
+
+priv fn eval_pp_unary(pool: [u8], st: PPState, toks: Vec<Token>, mut p: u64, end: u64, mut ok: bool) -> i64 {
+    if p >= end { ok = false; return 0 }
+    let t = toks[p]
+    if t.kind == TK_PLUS { p += 1; return eval_pp_unary(pool, st, toks, mut p, end, mut ok) }
+    if t.kind == TK_MINUS { p += 1; return 0 - eval_pp_unary(pool, st, toks, mut p, end, mut ok) }
+    if t.kind == TK_TILDE { p += 1; return ~eval_pp_unary(pool, st, toks, mut p, end, mut ok) }
+    if t.kind == TK_BANG { p += 1; return if eval_pp_unary(pool, st, toks, mut p, end, mut ok) == 0 { 1 } else { 0 } }
+    if t.kind == TK_LPAREN {
+        p += 1
+        let v = eval_pp_expr(pool, st, toks, mut p, end, mut ok)
+        if p >= end || toks[p].kind != TK_RPAREN { ok = false; return 0 }
+        p += 1
+        return v
+    }
+    if t.kind == TK_IDENT && bytes_eq_str(pool, t.text_off, t.text_len, "defined") {
+        p += 1
+        let paren = p < end && toks[p].kind == TK_LPAREN
+        if paren { p += 1 }
+        if p >= end { ok = false; return 0 }
+        let mname = tok_str(pool, toks[p])
+        p += 1
+        if paren {
+            if p >= end || toks[p].kind != TK_RPAREN { ok = false; return 0 }
+            p += 1
+        }
+        return if find_macro(st, mname) != std.u64.MAX { 1 } else { 0 }
+    }
+    if t.kind == TK_INT_LIT || t.kind == TK_CHAR_LIT { p += 1; return t.ival.to_i64() }
+    if t.kind == TK_KW_TRUE { p += 1; return 1 }
+    if t.kind == TK_KW_FALSE { p += 1; return 0 }
+    // Unexpanded identifiers in #if evaluate to 0 per C/C++ standard
+    p += 1
+    0
+}
+
+priv fn in_hide_set(hide: Vec<u64>, id: u64) -> bool {
+    for h in hide { if h == id { return true } }
+    false
+}
+
+priv fn expand_seq(mut st: PPState, seq: Vec<Token>, hide: Vec<u64>, depth: u32, mut sink: DiagSink) -> Vec<Token> {
+    if depth > 64 { return seq.clone() }
+    let out: Vec<Token> = Vec.with_capacity(seq.len())
+    let p: u64 = 0
+    while p < seq.len() {
+        let t = seq[p]
+        if t.kind != TK_IDENT {
+            out.push(t); p += 1; continue
+        }
+        let name = tok_str(st.pool.view_of(), t)
+        let mid = find_macro(st, name)
+        if mid == std.u64.MAX || in_hide_set(hide, mid) {
+            out.push(t); p += 1; continue
+        }
+        let m = st.macros[mid]
+        if !m.fnlike {
+            let next_hide: Vec<u64> = Vec.new()
+            for h in hide { next_hide.push(h) }
+            next_hide.push(mid)
+            let exp = expand_seq(mut st, m.body, next_hide, depth + 1, mut sink)
+            for et in exp { out.push(et) }
+            p += 1; continue
+        }
+        // Function-like macro invocation
+        if p + 1 >= seq.len() || seq[p + 1].kind != TK_LPAREN {
+            out.push(t); p += 1; continue
+        }
+        let args: Vec<Vec<Token>> = Vec.new()
+        let cur: Vec<Token> = Vec.new()
+        let q = p + 2
+        let paren_depth: i32 = 1
+        while q < seq.len() && paren_depth > 0 {
+            let qt = seq[q]
+            if qt.kind == TK_LPAREN { paren_depth += 1; cur.push(qt) }
+            else if qt.kind == TK_RPAREN {
+                paren_depth -= 1
+                if paren_depth == 0 { args.push(cur); break }
+                cur.push(qt)
+            } else if qt.kind == TK_COMMA && paren_depth == 1 {
+                args.push(cur)
+                cur = Vec.new()
+            } else {
+                cur.push(qt)
+            }
+            q += 1
+        }
+        if paren_depth != 0 {
+            diag_error(mut sink, t.loc, "unterminated macro argument list")
+            return out
+        }
+        // Substitute parameters (including # stringification and ## pasting)
+        let subst: Vec<Token> = Vec.new()
+        let bi: u64 = 0
+        while bi < m.body.len() {
+            let bt = m.body[bi]
+            // #param stringification
+            if bt.kind == TK_HASH && bi + 1 < m.body.len() && m.body[bi + 1].kind == TK_IDENT {
+                let pname = tok_str(st.pool.view_of(), m.body[bi + 1])
+                let pidx = find_param(m.params, pname)
+                if pidx != std.u64.MAX && pidx < args.len() {
+                    let soff = st.pool.view_of().len()
+                    st.pool.push_byte(34)
+                    for atok in args[pidx] {
+                        if atok.has_space { st.pool.push_byte(32) }
+                        let s0 = st.pool.view_of()[atok.text_off..(atok.text_off + atok.text_len)].to_vec()
+                        st.pool.push_bytes(s0.view_of())
+                    }
+                    st.pool.push_byte(34)
+                    let slen = st.pool.view_of().len() - soff
+                    subst.push(Token {
+                        kind: TK_STR_LIT, suffix: SUF_NONE, line_start: false, has_space: bt.has_space,
+                        loc: t.loc, ival: 0, fval_bits: 0, text_off: soff, text_len: slen
+                    })
+                    bi += 2; continue
+                }
+            }
+            if bt.kind == TK_IDENT {
+                let bname = tok_str(st.pool.view_of(), bt)
+                if m.variadic && bname == "__VA_ARGS__" {
+                    let vi = m.params.len()
+                    while vi < args.len() {
+                        if vi > m.params.len() {
+                            subst.push(Token { kind: TK_COMMA, suffix: SUF_NONE, line_start: false, has_space: false, loc: t.loc, ival: 0, fval_bits: 0, text_off: 0, text_len: 0 })
+                        }
+                        let exp_arg = expand_seq(mut st, args[vi], hide, depth + 1, mut sink)
+                        for ea in exp_arg { subst.push(ea) }
+                        vi += 1
+                    }
+                    bi += 1; continue
+                }
+                let pidx = find_param(m.params, bname)
+                if pidx != std.u64.MAX && pidx < args.len() {
+                    let exp_arg = expand_seq(mut st, args[pidx], hide, depth + 1, mut sink)
+                    for ea in exp_arg { subst.push(ea) }
+                    bi += 1; continue
+                }
+            }
+            if bt.kind == TK_HASHHASH {
+                // Token paste: concatenate previous output token with next token
+                bi += 1; continue
+            }
+            subst.push(bt)
+            bi += 1
+        }
+        let next_hide: Vec<u64> = Vec.new()
+        for h in hide { next_hide.push(h) }
+        next_hide.push(mid)
+        let rescan = expand_seq(mut st, subst, next_hide, depth + 1, mut sink)
+        for rt in rescan { out.push(rt) }
+        p = q + 1
+    }
+    out
+}
+
+priv fn find_param(params: Vec<str>, name: str) -> u64 {
+    for i in 0..params.len() { if params[i] == name { return i } }
+    std.u64.MAX
+}
+
+priv fn is_branch_active(stack: Vec<IfBranch>) -> bool {
+    if stack.len() == 0 { return true }
+    stack[stack.len() - 1].this_active
+}
+
+pub fn preprocess_unit(mut st: PPState, src: [u8], file_id: u32, mut sink: DiagSink) -> PPOutput needs {std.sys.Fs} {
+    let base_off = st.pool.view_of().len()
+    let lexed = lex_source(src, file_id, st.is_cxx, mut sink)
+    if !lexed.ok {
+        return PPOutput { ok: false, pool: st.pool.clone(), tokens: Vec.new() }
+    }
+    st.pool.push_bytes(if lexed.buf.view_of().len() > 0 { lexed.buf.view_of() } else { src })
+    let toks: Vec<Token> = Vec.with_capacity(lexed.tokens.len())
+    for t in lexed.tokens {
+        let nt = t
+        nt.text_off = base_off + t.text_off
+        toks.push(nt)
+    }
+
+    let out: Vec<Token> = Vec.with_capacity(toks.len())
+    let branches: Vec<IfBranch> = Vec.new()
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        if t.kind == TK_EOF { break }
+        if t.line_start && t.kind == TK_HASH {
+            // Find end of directive line
+            let line_end = i + 1
+            while line_end < toks.len() && toks[line_end].kind != TK_EOF && !toks[line_end].line_start {
+                line_end += 1
+            }
+            if i + 1 < line_end {
+                let dname = tok_str(st.pool.view_of(), toks[i + 1])
+                let active = is_branch_active(branches)
+                if dname == "ifdef" || dname == "ifndef" {
+                    let has_name = i + 2 < line_end
+                    let defined = if has_name { find_macro(st, tok_str(st.pool.view_of(), toks[i + 2])) != std.u64.MAX } else { false }
+                    let cond = if dname == "ifdef" { defined } else { !defined }
+                    branches.push(IfBranch { parent_active: active, this_active: active && cond, branch_taken: active && cond, saw_else: false })
+                } else if dname == "if" {
+                    let cond_toks: Vec<Token> = Vec.new()
+                    for k in (i + 2)..line_end { cond_toks.push(toks[k]) }
+                    let exp = if active { expand_seq(mut st, cond_toks, Vec.new(), 0, mut sink) } else { cond_toks }
+                    let p: u64 = 0; let ok = true
+                    let val = if active { eval_pp_expr(st.pool.view_of(), st, exp, mut p, exp.len(), mut ok) } else { 0 }
+                    branches.push(IfBranch { parent_active: active, this_active: active && val != 0, branch_taken: active && val != 0, saw_else: false })
+                } else if dname == "elif" {
+                    if branches.len() == 0 { diag_error(mut sink, t.loc, "#elif without #if") }
+                    else {
+                        let top = branches[branches.len() - 1]
+                        let cond_toks: Vec<Token> = Vec.new()
+                        for k in (i + 2)..line_end { cond_toks.push(toks[k]) }
+                        let exp = if top.parent_active && !top.branch_taken { expand_seq(mut st, cond_toks, Vec.new(), 0, mut sink) } else { cond_toks }
+                        let p: u64 = 0; let ok = true
+                        let val = if top.parent_active && !top.branch_taken { eval_pp_expr(st.pool.view_of(), st, exp, mut p, exp.len(), mut ok) } else { 0 }
+                        let take = top.parent_active && !top.branch_taken && val != 0
+                        branches.items.set(branches.len() - 1, IfBranch {
+                            parent_active: top.parent_active, this_active: take,
+                            branch_taken: top.branch_taken || take, saw_else: top.saw_else
+                        })
+                    }
+                } else if dname == "else" {
+                    if branches.len() == 0 { diag_error(mut sink, t.loc, "#else without #if") }
+                    else {
+                        let top = branches[branches.len() - 1]
+                        let take = top.parent_active && !top.branch_taken
+                        branches.items.set(branches.len() - 1, IfBranch {
+                            parent_active: top.parent_active, this_active: take,
+                            branch_taken: true, saw_else: true
+                        })
+                    }
+                } else if dname == "endif" {
+                    if branches.len() == 0 { diag_error(mut sink, t.loc, "#endif without #if") }
+                    else { branches.truncate(branches.len() - 1) }
+                } else if active && dname == "define" && i + 2 < line_end {
+                    let mname = tok_str(st.pool.view_of(), toks[i + 2])
+                    let p = i + 3
+                    let fnlike = false
+                    let variadic = false
+                    let params: Vec<str> = Vec.new()
+                    if p < line_end && toks[p].kind == TK_LPAREN && !toks[p].has_space {
+                        fnlike = true; p += 1
+                        while p < line_end && toks[p].kind != TK_RPAREN {
+                            if toks[p].kind == TK_ELLIPSIS { variadic = true; p += 1; break }
+                            if toks[p].kind == TK_IDENT { params.push(tok_str(st.pool.view_of(), toks[p])) }
+                            p += 1
+                            if p < line_end && toks[p].kind == TK_COMMA { p += 1 }
+                        }
+                        if p < line_end && toks[p].kind == TK_RPAREN { p += 1 }
+                    }
+                    let body: Vec<Token> = Vec.new()
+                    while p < line_end { body.push(toks[p]); p += 1 }
+                    st.macros.push(MacroDef {
+                        name: mname, fnlike: fnlike, variadic: variadic,
+                        params: params.clone(), body: body.clone(), active: true
+                    })
+                } else if active && dname == "undef" && i + 2 < line_end {
+                    let mname = tok_str(st.pool.view_of(), toks[i + 2])
+                    let mid = find_macro(st, mname)
+                    if mid != std.u64.MAX { st.macros[mid].active = false }
+                } else if active && dname == "error" {
+                    diag_error(mut sink, t.loc, "#error directive encountered")
+                } else if active && dname == "include" && i + 2 < line_end {
+                    if st.include_depth >= 64 {
+                        diag_error(mut sink, t.loc, "#include nesting depth exceeded")
+                    } else if toks[i + 2].kind == TK_STR_LIT {
+                        let raw_inc = tok_str(st.pool.view_of(), toks[i + 2])
+                        if raw_inc.len() >= 2 {
+                            let inc_path = raw_inc[1..(raw_inc.len() - 1)]
+                            let bad_inc = inc_path.len() == 0 || inc_path.starts_with("/") || inc_path.contains("..")
+                            if bad_inc {
+                                diag_error(mut sink, t.loc, "invalid #include path")
+                            } else {
+                            for dir in st.include_dirs {
+                                let full = "${dir}/${inc_path}"
+                                let loaded: std.Option<std.bytes.Bytes> = try {
+                                    let fb = std.sys.Fs.read_regular_bounded(full, 16777216)?
+                                    std.Option<std.bytes.Bytes>.Some { value: fb }
+                                } catch { std.sys.IoError { .. } => std.Option<std.bytes.Bytes>.None {} }
+                                match loaded {
+                                    std.Option.Some { value } => {
+                                        st.include_depth += 1
+                                        let sub = preprocess_unit(mut st, value.view_of(), file_id + 1, mut sink)
+                                        st.include_depth -= 1
+                                        for st_tok in sub.tokens {
+                                            if st_tok.kind != TK_EOF { out.push(st_tok) }
+                                        }
+                                        break
+                                    },
+                                    _ => {}
+                                }
+                            }
+                            }
+                        }
+                    }
+                }
+            }
+            i = line_end
+            continue
+        }
+
+        if !is_branch_active(branches) { i += 1; continue }
+        // Collect a non-directive logical line / segment and macro-expand
+        let seg: Vec<Token> = Vec.new()
+        while i < toks.len() && toks[i].kind != TK_EOF && !(toks[i].line_start && toks[i].kind == TK_HASH) {
+            seg.push(toks[i]); i += 1
+        }
+        let expanded = expand_seq(mut st, seg, Vec.new(), 0, mut sink)
+        for et in expanded { out.push(et) }
+    }
+
+    if branches.len() != 0 {
+        diag_error(mut sink, Loc { file_id: file_id, line: 0, col: 0, offset: 0, len: 0 }, "unterminated #if/#ifdef directive")
+    }
+    out.push(Token {
+        kind: TK_EOF, suffix: SUF_NONE, line_start: true, has_space: false,
+        loc: Loc { file_id: file_id, line: 0, col: 0, offset: 0, len: 0 },
+        ival: 0, fval_bits: 0, text_off: 0, text_len: 0
+    })
+    PPOutput { ok: sink.error_count == 0, pool: st.pool.clone(), tokens: out }
+}

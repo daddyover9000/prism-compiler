@@ -1,0 +1,14 @@
+{
+  "total_uninit_rd_reads": 0,
+  "files": {
+    "atomics.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 6 },
+    "basic_ret.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 0 },
+    "f16_bf16.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 16 },
+    "mma_tensor.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 0 },
+    "parity_atomics.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 4 },
+    "parity_half.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 9 },
+    "parity_shared_f32.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 3 },
+    "parity_stride.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 0 },
+    "shared_mem.ptx": { "uninit_rd_reads": 0, "mov_b64_rd_fd_syncs": 0 }
+  }
+}
